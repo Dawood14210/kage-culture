@@ -728,7 +728,7 @@ async function ready(win) {
     assert.equal(d.querySelector('#page-checkout .co-grand span').textContent.trim(), 'Total (before delivery)');
     assert.match(d.querySelector('#page-checkout .co-callnote').textContent, /We'll call you to confirm your order and the exact delivery charge before dispatch/);
     assert.equal(d.getElementById('confShipping').textContent.trim(), 'Rs. 250 – Rs. 500 (confirmed by phone)', 'confirmation shows the published band with phone-confirmation wording');
-    assert.match(d.querySelector('#page-confirmation .confirm-next').textContent, /We'll call you to confirm your order and the exact delivery charge before dispatch\. You pay the total plus delivery in cash when it arrives\./, 'confirmation view carries the phone-confirmation wording');
+    assert.match(d.querySelector('#page-confirmation .confirm-next').textContent, /We'll call you to confirm your order and the exact delivery charge before dispatch\. You'll pay the delivery charge online first, and the order total in cash when it arrives\./, 'confirmation view carries the phone-confirmation wording');
     assert.doesNotMatch(storeHtml, /const shipping = 150/, 'checkout no longer hardcodes the old flat charge');
 
     const checkoutPaymentValues = [...d.querySelectorAll('#page-checkout input[name="payMethod"]')].map(input => input.value);
@@ -736,7 +736,7 @@ async function ready(win) {
     assert.match(storeHtml, /payment_method:\s*'cod'/, 'checkout submits Cash on Delivery only');
     assert.equal(d.getElementById('paymentRefGroup'), null, 'non-COD payment reference controls are removed');
     assert.equal(d.getElementById('coPaymentRef'), null, 'non-COD payment reference input is removed');
-    assert.equal(d.querySelector('#page-checkout .co-callnote').textContent.trim(), "We'll call you to confirm your order and the exact delivery charge before dispatch. You pay the total plus delivery in cash when it arrives.");
+    assert.equal(d.querySelector('#page-checkout .co-callnote').textContent.trim(), "We'll call you to confirm your order and the exact delivery charge before dispatch. You'll pay the delivery charge online first, and the order total in cash when it arrives.");
     assert.equal(d.getElementById('coPlaceBtn').getAttribute('aria-describedby'), 'coDeliveryNote', 'Place Order points at the note beside it');
     const checkoutTrust = d.querySelector('#page-checkout .co-trust-strip');
     assert.equal(checkoutTrust.getAttribute('aria-label'), 'Checkout reassurance');

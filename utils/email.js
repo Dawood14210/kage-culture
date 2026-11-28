@@ -273,7 +273,7 @@ async function sendOrderConfirmation(order) {
   const shippingLabel = order.shipping_pending ? `${DELIVERY_FEE_BAND} (confirmed by phone)` : `Rs. ${escapeHtml(order.shipping)}`;
   const totalLabel = order.shipping_pending ? 'Total (before delivery)' : 'Total';
   const deliveryContactNote = order.shipping_pending
-    ? emailPara("We'll call you to confirm your order and the exact delivery charge before dispatch. You pay the total plus delivery in cash when it arrives.")
+    ? emailPara("We'll call you to confirm your order and the exact delivery charge before dispatch. You'll pay the delivery charge online first, and the order total in cash when it arrives.")
     : '';
   const body = [
     emailPara(`Hi ${escapeHtml(order.customer_name)},`, { mt: 0 }),

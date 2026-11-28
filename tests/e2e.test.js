@@ -2972,7 +2972,7 @@ async function main() {
     assert.ok(html.includes('Rs. 250 – Rs. 500'), 'the pending email shows the published delivery band (D1)');
     assert.ok(html.includes('Rs. 250 – Rs. 500 (confirmed by phone)'), 'the email delivery line carries the phone-confirmation wording');
     assert.ok(html.includes('Total (before delivery)'), 'the email totals label reads Total (before delivery)');
-    assert.ok(html.includes("We'll call you to confirm your order and the exact delivery charge before dispatch. You pay the total plus delivery in cash when it arrives."), 'the email carries the phone-confirmation note');
+    assert.ok(html.includes("We'll call you to confirm your order and the exact delivery charge before dispatch. You'll pay the delivery charge online first, and the order total in cash when it arrives."), 'the email carries the phone-confirmation note');
   });
 
   await check('every transactional email uses the readable, high-contrast layout', async () => {
