@@ -2624,3 +2624,16 @@ click/Tab ring checks green. Logs: `/tmp/kage-tests-all-final.log`,
   soon were removed from `admin.html` and the CSS rule deleted; the text meta
   labels remain. Verified by a frontend assertion and fresh 1440/820/390
   screenshots in `screenshots-admin/after/`; full `npm test` green.
+
+### 2026-11-25 — admin sign-in logo
+
+- The sign-in card now shows the KAGE Culture horizontal wordmark (the same
+  `/images/logo/kage-horizontal-light.svg` the storefront header uses) at
+  200px wide instead of the 52px square emblem. A generated
+  `kage-horizontal-dark.svg` twin (same geometry, `#F3F4F6` / `#F87171` fills)
+  is swapped in under `[data-theme="dark"]`, because the saved admin theme
+  applies before sign-in and the dark-brown wordmark would vanish on the dark
+  card. The old `kage-mark-light.png` is no longer referenced by the panel.
+- Verified: frontend assertion on the logo element, its `alt`, the dark twin and
+  the dark-mode swap rule; full `npm test` green (176/176 E2E, 87 frontend,
+  a11y light/dark unchanged).

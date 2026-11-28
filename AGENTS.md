@@ -65,6 +65,10 @@
   `orders_cleared_v1` audit + `[orders_cleared]` log. Never automatic; not run
   against production. Owner must take a DB backup first. Auto-increment IDs are
   unchanged.
+- ✅ **2026-11-25 logo:** the admin sign-in card uses the storefront
+  KAGE Culture wordmark (`kage-horizontal-light.svg`, 200px) with a generated
+  light-on-dark twin (`kage-horizontal-dark.svg`) swapped in by
+  `[data-theme="dark"]`. The old 52px `kage-mark-light.png` emblem is retired.
 - ✅ **2026-11-25 follow-up:** Orders status-tab counts are fed by a real
   `ordersByStatus` map from `/api/admin/stats/dashboard` (and refreshed when the
   Orders tab opens), fixing zero counts beside populated lists. Decorative
