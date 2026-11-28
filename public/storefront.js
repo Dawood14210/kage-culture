@@ -445,7 +445,10 @@ earlyFetch('/api/reviews/featured');
 
     function formatItemOptionMeta(it, opts = {}) {
       const parts = [];
-      if (it.color) parts.push('Color: ' + esc(it.color));
+      if (it.color) {
+        const dot = it.color_hex ? renderColorDotSvg(it.color_hex, 'color-swatch-dot-inline') : '';
+        parts.push('Color: ' + dot + esc(it.color));
+      }
       if (it.design) parts.push('Design: ' + esc(it.design));
       if (it.custom_size || it.size === CUSTOM_SIZE_TOKEN) {
         const mList = Array.isArray(it.measurements) && it.measurements.length
@@ -458,6 +461,17 @@ earlyFetch('/api/reviews/featured');
       if (opts.includeFit && it.fit) parts.push(esc(it.fit));
       if (opts.qty != null) parts.push('Qty ' + esc(opts.qty));
       return parts.join(' · ');
+    }
+
+    // SVG presentation attributes (`fill`) render under strict CSP `style-src`
+    // without needing inline `style="..."` attributes.
+    function safeHexFill(hex) {
+      const clean = String(hex || '').trim();
+      return /^#[0-9A-Fa-f]{6}$/.test(clean) ? clean.toUpperCase() : '#1A1815';
+    }
+    function renderColorDotSvg(hex, className) {
+      const fill = safeHexFill(hex);
+      return `<svg class="${esc(className || 'color-swatch-fill')}" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="11" fill="${fill}" stroke="rgba(26,24,21,0.22)" stroke-width="1.5"/></svg>`;
     }
 
     function lowStockBadge(p) {
@@ -1861,7 +1875,7 @@ const descs = { 'all':'Every drop, every fit.','new':'Fresh ink, just dropped.',
         const colorOutOfStock = p.color_stock_enabled && p.color_size_stock
           && !(p.sizes || []).some(s => sizeAvailable(p, s, c.id))
           && !customSizeStockAvailable(p);
-        return `<button type="button" class="color-swatch-btn" data-color-id="${esc(c.id)}" aria-pressed="${selected}" aria-label="${esc(c.name)}${colorOutOfStock ? ' (Sold Out)' : ''}" title="${esc(c.name)}${colorOutOfStock ? ' — Sold Out' : ''}"${colorOutOfStock ? ' disabled' : ''}><span class="color-swatch-fill" style="background-color:${esc(c.hex || '#1A1815')}"></span></button>`;
+        return `<button type="button" class="color-swatch-btn" data-color-id="${esc(c.id)}" aria-pressed="${selected}" aria-label="${esc(c.name)}${colorOutOfStock ? ' (Sold Out)' : ''}" title="${esc(c.name)}${colorOutOfStock ? ' — Sold Out' : ''}"${colorOutOfStock ? ' disabled' : ''}>${renderColorDotSvg(c.hex, 'color-swatch-fill')}</button>`;
       }).join('');
     }
 
@@ -1924,6 +1938,25 @@ const descs = { 'all':'Every drop, every fit.','new':'Fresh ink, just dropped.',
       }).join('');
     }
 
+    function scrollToDetailImage() {
+      const media = document.getElementById('detailMainImage');
+      if (!media || typeof media.getBoundingClientRect !== 'function') return;
+      const rect = media.getBoundingClientRect();
+      const headerEl = document.querySelector('.site-header');
+      const headerHeight = headerEl && headerEl.offsetHeight ? headerEl.offsetHeight : 80;
+      const topClearance = headerHeight + 12;
+      const viewHeight = window.innerHeight || document.documentElement.clientHeight || 800;
+      if (rect.top < topClearance || rect.top > viewHeight * 0.65) {
+        const targetY = Math.max(0, (window.scrollY || window.pageYOffset || 0) + rect.top - topClearance);
+        const reduced = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        try {
+          window.scrollTo({ top: targetY, behavior: reduced ? 'auto' : 'smooth' });
+        } catch (e) {
+          window.scrollTo(0, targetY);
+        }
+      }
+    }
+
     function selectDetailColor(colorId) {
       if (!currentProduct || !currentProduct.colors_enabled) return;
       const allowToggleOff = !currentProduct.colors_required && !currentProduct.color_stock_enabled;
@@ -1938,6 +1971,7 @@ const descs = { 'all':'Every drop, every fit.','new':'Fresh ink, just dropped.',
       renderColorPicker(currentProduct);
       renderSizePicker(currentProduct);
       renderDetailGallery(currentProduct, resolveGalleryImages(currentProduct, detailColorId, detailDesignId));
+      scrollToDetailImage();
     }
 
     function selectDetailDesign(designId) {
@@ -1948,6 +1982,7 @@ const descs = { 'all':'Every drop, every fit.','new':'Fresh ink, just dropped.',
       setOptionError('detailDesignError', '');
       renderDesignPicker(currentProduct);
       renderDetailGallery(currentProduct, resolveGalleryImages(currentProduct, detailColorId, detailDesignId));
+      scrollToDetailImage();
     }
 
     document.addEventListener('click', (e) => {
@@ -1994,9 +2029,7 @@ const descs = { 'all':'Every drop, every fit.','new':'Fresh ink, just dropped.',
       document.getElementById('stickyPrice').textContent = 'Rs. ' + fmt(getPriceRange(p).min);
       document.getElementById('detailDesc').textContent = p.desc;
       document.getElementById('detailUrgency').innerHTML = '';
-      document.getElementById('detailRating').innerHTML = p.review_count > 0
-        ? `${starsOnlyHtml(p.avg_rating)} <span class="rating-avg">${Number(p.avg_rating).toFixed(1)}</span> <span class="rating-count">(${p.review_count} review${p.review_count > 1 ? 's' : ''})</span>`
-        : '<span class="review-no">No reviews yet</span>';
+      applyReviewSettingsToPage(p);
       renderUrgency(p);
       trackRecentlyViewed(p.id);
       renderRelated(p);
@@ -2294,6 +2327,48 @@ const descs = { 'all':'Every drop, every fit.','new':'Fresh ink, just dropped.',
     }
 
     // ---------- Reviews & Ratings ----------
+    let reviewSettings = { reviews_enabled: true, reviews_require_order: true };
+
+    async function fetchReviewSettings() {
+      try {
+        const res = await fetch('/api/reviews/settings');
+        if (res && res.ok) {
+          const data = await res.json();
+          if (data && typeof data === 'object') {
+            if (typeof data.reviews_enabled === 'boolean') reviewSettings.reviews_enabled = data.reviews_enabled;
+            if (typeof data.reviews_require_order === 'boolean') reviewSettings.reviews_require_order = data.reviews_require_order;
+          }
+        }
+      } catch (e) { /* keep defaults */ }
+      return reviewSettings;
+    }
+
+    function applyReviewSettingsToPage(p) {
+      const section = document.getElementById('reviewsSection');
+      const ratingEl = document.getElementById('detailRating');
+      const verifyWrap = document.querySelector('#reviewsSection .review-verify');
+      const noteEl = document.querySelector('#reviewsSection .review-form-note');
+      const enabled = reviewSettings.reviews_enabled !== false;
+      const requireOrder = reviewSettings.reviews_require_order !== false;
+
+      if (section) section.classList.toggle('is-hidden', !enabled);
+      if (ratingEl && p) {
+        if (!enabled) {
+          ratingEl.innerHTML = '';
+        } else {
+          ratingEl.innerHTML = p.review_count > 0
+            ? `${starsOnlyHtml(p.avg_rating)} <span class="rating-avg">${Number(p.avg_rating).toFixed(1)}</span> <span class="rating-count">(${p.review_count} review${p.review_count > 1 ? 's' : ''})</span>`
+            : '<span class="review-no">No reviews yet</span>';
+        }
+      }
+      if (verifyWrap) verifyWrap.hidden = !requireOrder;
+      if (noteEl) {
+        noteEl.innerHTML = requireOrder
+          ? 'Only customers with a <strong>delivered</strong> order can review — we verify your order number and phone to keep reviews authentic.'
+          : 'Share your thoughts on this piece — no order number needed.';
+      }
+    }
+
     // Per-browser token identifying "this reviewer". Sent with review
     // submissions and review fetches so a reviewer instantly sees their OWN
     // pending review (only on this device) while it awaits moderation.
@@ -2324,12 +2399,21 @@ const descs = { 'all':'Every drop, every fit.','new':'Fresh ink, just dropped.',
       list.setAttribute('aria-busy', 'true');
       let reviews = [];
       try {
-        const res = await fetch('/api/reviews?product_id=' + encodeURIComponent(productId), {
-          headers: { 'X-Viewer-Token': getReviewViewerToken() }
-        });
+        const [, res] = await Promise.all([
+          fetchReviewSettings(),
+          fetch('/api/reviews?product_id=' + encodeURIComponent(productId), {
+            headers: { 'X-Viewer-Token': getReviewViewerToken() }
+          })
+        ]);
         if (res.ok) reviews = await res.json();
       } catch (e) { reviews = []; }
       list.removeAttribute('aria-busy');
+      applyReviewSettingsToPage(currentProduct);
+      if (reviewSettings.reviews_enabled === false) {
+        summary.innerHTML = '';
+        list.innerHTML = '';
+        return;
+      }
       if (!reviews.length) {
         summary.innerHTML = '<span class="review-no">No reviews yet.</span>';
         list.innerHTML = '<p class="text-gray-sm">Be the first to share your experience.</p>';
@@ -2357,6 +2441,12 @@ const descs = { 'all':'Every drop, every fit.','new':'Fresh ink, just dropped.',
       e.preventDefault();
       const errEl = document.getElementById('rvError');
       if (!currentProduct) return;
+      if (reviewSettings.reviews_enabled === false) {
+        errEl.style.color = 'var(--accent)';
+        errEl.textContent = 'Customer reviews are currently disabled.';
+        errEl.style.display = 'block';
+        return;
+      }
       const selected = document.querySelector('#starInput button[aria-checked="true"]');
       const rating = selected ? Number(selected.dataset.v) : 0;
       const comment = document.getElementById('rvComment').value.trim();
@@ -2365,7 +2455,12 @@ const descs = { 'all':'Every drop, every fit.','new':'Fresh ink, just dropped.',
       const name = document.getElementById('rvName').value.trim();
       errEl.style.color = 'var(--accent)';
       if (!rating) { errEl.textContent = 'Please select a star rating.'; errEl.style.display = 'block'; return; }
-      if (!order || !phone) { errEl.textContent = 'Enter the order number and phone from your delivered order.'; errEl.style.display = 'block'; return; }
+      const requireOrder = reviewSettings.reviews_require_order !== false;
+      if ((requireOrder || order || phone) && (!order || !phone)) {
+        errEl.textContent = 'Enter the order number and phone from your delivered order.';
+        errEl.style.display = 'block';
+        return;
+      }
       const btn = e.target.querySelector('button[type=submit]');
       setButtonLoading(btn, true, 'Submitting…');
       try {

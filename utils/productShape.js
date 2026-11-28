@@ -27,6 +27,7 @@ const config = require('../config');
 const sizeStock = require('./sizes');
 const productOptions = require('./productOptions');
 const { sanitizeVariantMapForPublic } = require('./imageVariants');
+const { getReviewSettings } = require('./reviewSettings');
 
 // Every products-table column a public response is allowed to carry.
 // (The legacy `collections` column is deliberately NOT listed: the themed
@@ -165,6 +166,10 @@ function shapePublicProducts(rows, extrasById) {
 // Approved-review aggregates
 // ----------------------------------------------------------------
 async function computeReviewAggregates(db) {
+  try {
+    const settings = await getReviewSettings(db);
+    if (!settings.reviews_enabled) return new Map();
+  } catch (e) { /* default enabled */ }
   let rows = [];
   try { rows = await db.prepare('SELECT product_id, rating FROM reviews WHERE status = ?').all('approved'); } catch (e) { rows = []; }
   const agg = new Map();

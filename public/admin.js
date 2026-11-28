@@ -892,6 +892,57 @@
     let formColorSizeStockState = {};
     let formOptionImageVariants = {};
     let optionUploadInFlight = 0;
+    const openComboDesignIds = new Set();
+
+    function safeAdminHex(hex) {
+      const clean = String(hex || '').trim();
+      return /^#[0-9A-Fa-f]{6}$/.test(clean) ? clean.toUpperCase() : '#1A1815';
+    }
+
+    function renderAdminColorDotSvg(hex, colorId) {
+      const fill = safeAdminHex(hex);
+      const cidAttr = colorId ? ` data-swatch-for-color="${esc(colorId)}"` : '';
+      return `<svg class="color-dot-sm"${cidAttr} viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10.5" fill="${fill}" stroke="rgba(26,24,21,0.28)" stroke-width="1.5"/></svg>`;
+    }
+
+    function hasComboImages(entry) {
+      if (!entry || typeof entry !== 'object') return false;
+      return Boolean(entry.front_image || entry.back_image || (Array.isArray(entry.extra_images) && entry.extra_images.length));
+    }
+
+    function countConfiguredCombos(d) {
+      if (!d || !d.color_images || typeof d.color_images !== 'object') return 0;
+      return formColorsState.reduce((acc, c) => acc + (hasComboImages(d.color_images[c.id]) ? 1 : 0), 0);
+    }
+
+    function snapshotOpenComboDetails() {
+      document.querySelectorAll('#adminDesignsList details.design-combo-details[data-design-id]').forEach(det => {
+        const id = det.dataset.designId;
+        if (!id) return;
+        if (det.open) openComboDesignIds.add(id);
+        else openComboDesignIds.delete(id);
+      });
+    }
+
+    function syncLiveColorLabelsAndSwatches() {
+      formColorsState.forEach((c, idx) => {
+        const fill = safeAdminHex(c.hex);
+        const label = c.name && c.name.trim() ? c.name.trim() : `Color ${idx + 1}`;
+        document.querySelectorAll(`svg[data-swatch-for-color="${CSS.escape(c.id)}"] circle`).forEach(circle => {
+          circle.setAttribute('fill', fill);
+        });
+        document.querySelectorAll(`[data-label-for-color="${CSS.escape(c.id)}"]`).forEach(span => {
+          span.textContent = label;
+        });
+      });
+    }
+
+    function syncLiveDesignComboSummary(idx) {
+      const d = formDesignsState[idx];
+      if (!d) return;
+      const summaryName = document.querySelector(`#adminDesignsList [data-design-summary-name="${idx}"]`);
+      if (summaryName) summaryName.textContent = d.name && d.name.trim() ? d.name.trim() : `Design ${idx + 1}`;
+    }
 
     function mintLocalOptionId(prefix) {
       return prefix + '_' + Math.random().toString(36).slice(2, 10);
@@ -903,6 +954,7 @@
       formCustomFieldsState = [];
       formColorSizeStockState = {};
       formOptionImageVariants = {};
+      openComboDesignIds.clear();
       const cEn = document.getElementById('prodColorsEnabled');
       const cReq = document.getElementById('prodColorsRequired');
       const cStk = document.getElementById('prodColorStockEnabled');
@@ -973,6 +1025,10 @@
           }
         }
       }
+      openComboDesignIds.clear();
+      formDesignsState.forEach(d => {
+        if (countConfiguredCombos(d) > 0) openComboDesignIds.add(d.id);
+      });
       formOptionImageVariants = (p.image_variants && typeof p.image_variants === 'object') ? { ...p.image_variants } : {};
       document.getElementById('prodColorsEnabled').checked = Boolean(p.colors_enabled);
       document.getElementById('prodColorsRequired').checked = Boolean(p.colors_required);
@@ -1032,14 +1088,15 @@
         grid.innerHTML = '<div class="size-stock-empty">Select at least one standard size above.</div>';
         return;
       }
-      grid.innerHTML = formColorsState.map(c => {
+      grid.innerHTML = formColorsState.map((c, cIdx) => {
         const bySz = formColorSizeStockState[c.id] || {};
         const cells = sizes.map(sz => {
           const val = bySz[sz] !== undefined ? bySz[sz] : '0';
           return `<label class="size-stock-cell"><span>${esc(sz)}</span><input type="number" min="0" step="1" inputmode="numeric" data-color-id="${esc(c.id)}" data-size="${esc(sz)}" value="${esc(val)}" placeholder="0" /></label>`;
         }).join('');
+        const cLabel = c.name && c.name.trim() ? c.name.trim() : `Color ${cIdx + 1}`;
         return `<div class="color-stock-row">
-          <div class="color-stock-head"><span class="color-dot-sm" style="background-color:${esc(c.hex || '#1A1815')}"></span><span>${esc(c.name || 'Unnamed color')}</span></div>
+          <div class="color-stock-head">${renderAdminColorDotSvg(c.hex, c.id)}<span data-label-for-color="${esc(c.id)}">${esc(cLabel)}</span></div>
           <div class="size-stock-grid">${cells}</div>
         </div>`;
       }).join('');
@@ -1104,19 +1161,32 @@
     function renderAdminDesigns() {
       const wrap = document.getElementById('adminDesignsList');
       if (!wrap) return;
+      snapshotOpenComboDetails();
       if (!formDesignsState.length) {
         wrap.innerHTML = '<div class="size-stock-empty">No designs added yet.</div>';
         return;
       }
       wrap.innerHTML = formDesignsState.map((d, idx) => {
+        const configuredCount = countConfiguredCombos(d);
+        const isOpen = openComboDesignIds.has(d.id) || configuredCount > 0;
+        const designLabel = d.name && d.name.trim() ? d.name.trim() : `Design ${idx + 1}`;
+        const countBadge = configuredCount > 0
+          ? ` <span class="design-combo-badge active">${configuredCount} color${configuredCount > 1 ? 's' : ''} customized</span>`
+          : ' <span class="design-combo-badge">Optional</span>';
         const comboSection = formColorsState.length ? `
-          <details class="design-combo-details">
-            <summary>Color-specific overrides for "${esc(d.name || 'this design')}" (optional)</summary>
-            <div class="opt-card-list" style="margin-top:0.5rem;">
-              ${formColorsState.map(c => {
+          <details class="design-combo-details" data-design-id="${esc(d.id)}"${isOpen ? ' open' : ''}>
+            <summary>Color-specific photos for "<span data-design-summary-name="${idx}">${esc(designLabel)}</span>"${countBadge}</summary>
+            <p class="design-combo-hint">Upload photos below when this design looks different on a specific color. Any color left empty falls back to the design or color photos above.</p>
+            <div class="design-combo-list">
+              ${formColorsState.map((c, cIdx) => {
                 const entry = (d.color_images && d.color_images[c.id]) || { front_image: null, back_image: null, extra_images: [] };
-                return `<div class="opt-subpanel">
-                  <div class="color-stock-head"><span class="color-dot-sm" style="background-color:${esc(c.hex || '#1A1815')}"></span><span>${esc(c.name || 'Unnamed color')}</span></div>
+                const cLabel = c.name && c.name.trim() ? c.name.trim() : `Color ${cIdx + 1}`;
+                const customized = hasComboImages(entry);
+                return `<div class="design-combo-item${customized ? ' has-override' : ''}" data-combo-card="${esc(c.id)}">
+                  <div class="design-combo-item-head">
+                    <div class="color-stock-head">${renderAdminColorDotSvg(c.hex, c.id)}<span data-label-for-color="${esc(c.id)}">${esc(cLabel)}</span></div>
+                    ${customized ? `<button type="button" class="opt-icon-btn opt-danger" data-action="clear-design-combo" data-idx="${idx}" data-combo-color="${esc(c.id)}">Reset color override</button>` : '<span class="hint hint-muted">Uses default design/color photo</span>'}
+                  </div>
                   <div class="opt-media-row">
                     ${renderSingleSlotHtml('design-combo', idx, 'front_image', entry.front_image, 'Front', c.id)}
                     ${renderSingleSlotHtml('design-combo', idx, 'back_image', entry.back_image, 'Back', c.id)}
@@ -1133,7 +1203,7 @@
             <div class="opt-card-actions">
               <button type="button" class="opt-icon-btn" data-action="move-design" data-idx="${idx}" data-dir="-1" ${idx === 0 ? 'disabled' : ''} aria-label="Move design up">↑</button>
               <button type="button" class="opt-icon-btn" data-action="move-design" data-idx="${idx}" data-dir="1" ${idx === formDesignsState.length - 1 ? 'disabled' : ''} aria-label="Move design down">↓</button>
-              <button type="button" class="opt-icon-btn opt-danger" data-action="remove-design" data-idx="${idx}" aria-label="Delete design">Delete</button>
+              <button type="button" class="opt-icon-btn opt-danger" data-action="remove-design" data-idx="${idx}" data-label="Delete design" aria-label="Delete design">Delete</button>
             </div>
           </div>
           <div class="opt-media-row">
@@ -1292,9 +1362,20 @@
       return null;
     }
 
+    function clearDesignComboOverride(idx, colorId) {
+      const d = formDesignsState[idx];
+      if (!d || !d.color_images || !colorId) return;
+      delete d.color_images[colorId];
+      if (d.id) openComboDesignIds.add(d.id);
+      renderAdminDesigns();
+    }
+
     function clearOptionImage(el) {
       const entry = getOptionTargetEntry(el.dataset.kind, Number(el.dataset.idx), el.dataset.comboColor);
       if (!entry) return;
+      if (el.dataset.kind === 'design-combo' && formDesignsState[Number(el.dataset.idx)]) {
+        openComboDesignIds.add(formDesignsState[Number(el.dataset.idx)].id);
+      }
       entry[el.dataset.slot] = null;
       renderAdminColors();
       renderAdminDesigns();
@@ -1302,6 +1383,9 @@
     function removeOptionExtraImage(el) {
       const entry = getOptionTargetEntry(el.dataset.kind, Number(el.dataset.idx), el.dataset.comboColor);
       if (!entry || !Array.isArray(entry.extra_images)) return;
+      if (el.dataset.kind === 'design-combo' && formDesignsState[Number(el.dataset.idx)]) {
+        openComboDesignIds.add(formDesignsState[Number(el.dataset.idx)].id);
+      }
       entry.extra_images.splice(Number(el.dataset.extraIdx), 1);
       renderAdminColors();
       renderAdminDesigns();
@@ -1326,13 +1410,13 @@
       const idx = Number(el.dataset.idx);
       if (field === 'color-name' && formColorsState[idx]) {
         formColorsState[idx].name = el.value;
-        renderAdminColorStockMatrix();
+        syncLiveColorLabelsAndSwatches();
       } else if (field === 'color-picker' && formColorsState[idx]) {
         formColorsState[idx].hex = el.value.toUpperCase();
         const card = el.closest('.opt-card');
         const hexText = card && card.querySelector('[data-opt-field="color-hex"]');
         if (hexText) hexText.value = formColorsState[idx].hex;
-        renderAdminColorStockMatrix();
+        syncLiveColorLabelsAndSwatches();
       } else if (field === 'color-hex' && formColorsState[idx]) {
         formColorsState[idx].hex = el.value;
         if (/^#[0-9A-Fa-f]{6}$/.test(el.value.trim())) {
@@ -1340,9 +1424,10 @@
           const picker = card && card.querySelector('[data-opt-field="color-picker"]');
           if (picker) picker.value = el.value.trim();
         }
-        renderAdminColorStockMatrix();
+        syncLiveColorLabelsAndSwatches();
       } else if (field === 'design-name' && formDesignsState[idx]) {
         formDesignsState[idx].name = el.value;
+        syncLiveDesignComboSummary(idx);
       } else if (field === 'cf-label' && formCustomFieldsState[idx]) {
         formCustomFieldsState[idx].label = el.value;
       } else if (field === 'cf-min' && formCustomFieldsState[idx]) {
@@ -1374,6 +1459,15 @@
         const comboColor = el.dataset.comboColor;
         const entry = getOptionTargetEntry(kind, idx, comboColor);
         if (!entry) return;
+        if (kind === 'design-combo' && formDesignsState[idx] && formDesignsState[idx].id) {
+          openComboDesignIds.add(formDesignsState[idx].id);
+        }
+        const labelBtn = el.closest('.opt-upload-btn');
+        if (labelBtn) {
+          labelBtn.classList.add('is-busy');
+          const txtNode = Array.from(labelBtn.childNodes).find(n => n.nodeType === 3);
+          if (txtNode) txtNode.textContent = 'Compressing…';
+        }
         optionUploadInFlight++;
         try {
           if (slot === 'extra_images') {
@@ -1389,8 +1483,11 @@
           }
           renderAdminColors();
           renderAdminDesigns();
+          showAdminToast('Image compressed & uploaded.', 'success');
         } catch (err) {
           showAdminToast(err.message || 'Could not upload option image.', 'error');
+          renderAdminColors();
+          renderAdminDesigns();
         } finally {
           optionUploadInFlight = Math.max(0, optionUploadInFlight - 1);
         }
@@ -1739,11 +1836,11 @@
       const unitCost = document.getElementById('prodUnitCost').value;
       if (unitCost) formData.append('unit_cost', unitCost);
 
-      formData.append('description', document.getElementById('prodDesc').value.trim());
+      formData.append('description', document.getElementById('prodDesc').value.replace(/\r\n?/g, '\n'));
       // Detail-tab copy is always sent so clearing the field really clears it
       // (an omitted key means "keep what is stored" on edit).
-      formData.append('fabric_care', document.getElementById('prodFabricCare').value.trim());
-      formData.append('fit_guide', document.getElementById('prodFitGuide').value.trim());
+      formData.append('fabric_care', document.getElementById('prodFabricCare').value.replace(/\r\n?/g, '\n'));
+      formData.append('fit_guide', document.getElementById('prodFitGuide').value.replace(/\r\n?/g, '\n'));
 
       const sizesOffered = selectedSizes();
       if (!sizesOffered.length) {
@@ -2877,8 +2974,77 @@
     // ================================================================
     let allReviews = [];
     let reviewFilter = 'pending';
+    let adminReviewSettingsState = { reviews_enabled: true, reviews_require_order: true };
+
+    function syncAdminReviewSettingsUi(state) {
+      if (state && typeof state === 'object') {
+        if (typeof state.reviews_enabled === 'boolean') adminReviewSettingsState.reviews_enabled = state.reviews_enabled;
+        if (typeof state.reviews_require_order === 'boolean') adminReviewSettingsState.reviews_require_order = state.reviews_require_order;
+      }
+      const enabled = adminReviewSettingsState.reviews_enabled !== false;
+      const requireOrder = adminReviewSettingsState.reviews_require_order !== false;
+      ['reviewsEnabledToggle', 'settingsReviewsEnabled'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.checked = enabled;
+      });
+      ['reviewsRequireOrderToggle', 'settingsReviewsRequireOrder'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) {
+          el.checked = requireOrder;
+          el.disabled = !enabled;
+        }
+      });
+      ['reviewsRequireOrderWrap', 'settingsReviewsRequireOrderWrap'].forEach(id => {
+        const wrap = document.getElementById(id);
+        if (wrap) wrap.classList.toggle('is-disabled', !enabled);
+      });
+    }
+
+    async function loadAdminReviewSettings() {
+      try {
+        const res = await fetch('/api/admin/review-settings?_=' + Date.now(), { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json();
+        syncAdminReviewSettingsUi(data);
+      } catch (e) { /* keep defaults */ }
+    }
+
+    async function saveAdminReviewSetting(el) {
+      if (!el) return;
+      const id = el.id;
+      const patch = {};
+      if (id === 'reviewsEnabledToggle' || id === 'settingsReviewsEnabled') {
+        patch.reviews_enabled = Boolean(el.checked);
+      } else if (id === 'reviewsRequireOrderToggle' || id === 'settingsReviewsRequireOrder') {
+        patch.reviews_require_order = Boolean(el.checked);
+      } else {
+        return;
+      }
+      const prev = { ...adminReviewSettingsState };
+      syncAdminReviewSettingsUi({ ...prev, ...patch });
+      try {
+        const res = await fetch('/api/admin/review-settings', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(patch)
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          syncAdminReviewSettingsUi(prev);
+          showAdminToast(data.error || 'Could not update review settings.', 'error');
+          return;
+        }
+        syncAdminReviewSettingsUi(data);
+        showAdminToast('Review settings updated.', 'success');
+      } catch (e) {
+        syncAdminReviewSettingsUi(prev);
+        showAdminToast('Connection error while saving review settings.', 'error');
+      }
+    }
+
     function setReviewFilter(f) { reviewFilter = f; document.querySelectorAll('.reviews-toolbar .period-btn').forEach(b => b.classList.toggle('active', b.dataset.rf === f)); renderReviews(); }
     async function loadReviews() {
+      loadAdminReviewSettings();
       const listEl = document.getElementById('reviewsList');
       if (listEl && !allReviews.length) setListLoading(listEl, skeletonRows(4, { thumb: false }));
       try {
@@ -2893,7 +3059,10 @@
       const list = document.getElementById('reviewsList'); if (!list) return;
       const rows = allReviews.filter(r => r.status === reviewFilter);
       if (!rows.length) { list.innerHTML = '<div class="empty-state">No ' + reviewFilter + ' reviews.</div>'; return; }
-      list.innerHTML = rows.map(r => '<div class="review-row"><div class="review-top"><span class="review-prod">' + esc(productName(r.product_id)) + '</span><span class="review-stars">' + starRating(r.rating) + '</span><span class="review-meta">' + esc(r.customer_name || 'Verified Buyer') + ' · ' + esc(r.order_number || '') + '</span></div>' + (r.comment ? '<p class="review-comment">' + esc(r.comment) + '</p>' : '<p class="review-comment dim">(no comment)</p>') + '<div class="review-actions">' + (r.status !== 'approved' ? '<button class="approve-btn" data-action="review-status" data-id="' + r.id + '" data-status="approved"">' + icon('check') + ' Approve</button>' : '') + (r.status !== 'rejected' ? '<button class="reject-btn" data-action="review-status" data-id="' + r.id + '" data-status="rejected"">' + icon('x') + ' Reject</button>' : '') + '<button class="delete-btn" data-action="delete-review" data-id="' + r.id + '">Delete</button></div></div>').join('');
+      list.innerHTML = rows.map(r => {
+        const metaOrder = r.order_number ? ' · ' + esc(r.order_number) : ' · Open review';
+        return '<div class="review-row"><div class="review-top"><span class="review-prod">' + esc(productName(r.product_id)) + '</span><span class="review-stars">' + starRating(r.rating) + '</span><span class="review-meta">' + esc(r.customer_name || 'Customer') + metaOrder + '</span></div>' + (r.comment ? '<p class="review-comment">' + esc(r.comment) + '</p>' : '<p class="review-comment dim">(no comment)</p>') + '<div class="review-actions">' + (r.status !== 'approved' ? '<button class="approve-btn" data-action="review-status" data-id="' + r.id + '" data-status="approved">' + icon('check') + ' Approve</button>' : '') + (r.status !== 'rejected' ? '<button class="reject-btn" data-action="review-status" data-id="' + r.id + '" data-status="rejected">' + icon('x') + ' Reject</button>' : '') + '<button class="delete-btn" data-action="delete-review" data-id="' + r.id + '">Delete</button></div></div>';
+      }).join('');
     }
     async function setReviewStatus(id, status) {
       try {
@@ -3087,7 +3256,7 @@
       if (name === 'reports') { loadPnlStats(); loadSalesSummary(); }
       if (name === 'reviews') loadReviews();
       if (name === 'homepage') loadCategoryCards();
-      if (name === 'settings') loadAdminAccounts();
+      if (name === 'settings') { loadAdminAccounts(); loadAdminReviewSettings(); }
     }
 
     async function loadAdminAccounts() {
@@ -3368,10 +3537,21 @@
       if (!file || categoryCardsBusy) return;
       showCardError('');
       setCardBusy(true);
-      setCardStatus(cardId, SPINNER_HTML + ' Uploading…', true);
+      setCardStatus(cardId, SPINNER_HTML + ' Compressing & uploading…', true);
       try {
+        let uploadBlob = file;
+        let uploadName = file.name || 'category-card.webp';
+        if (file.type && file.type.startsWith('image/') && file.type !== 'image/gif') {
+          try {
+            const compressed = await compressToWebP(file, 1200, 0.85);
+            if (compressed && compressed.blob && compressed.blob.size < file.size) {
+              uploadBlob = compressed.blob;
+              uploadName = 'category-card.webp';
+            }
+          } catch (e) { /* fall back to raw file; server compresses with sharp */ }
+        }
         const body = new FormData();
-        body.append('image', file);
+        body.append('image', uploadBlob, uploadName);
         const res = await fetch('/api/admin/category-cards/' + encodeURIComponent(cardId) + '/image', {
           method: 'POST',
           body
@@ -3529,6 +3709,7 @@
       'remove-custom-field': (el) => removeCustomFieldOption(Number(el.dataset.idx)),
       'opt-clear-img': (el) => clearOptionImage(el),
       'opt-remove-extra': (el) => removeOptionExtraImage(el),
+      'clear-design-combo': (el) => clearDesignComboOverride(Number(el.dataset.idx), el.dataset.comboColor),
     };
     // Actions that hit the network get an in-button spinner for their
     // duration; the promise the handler returns clears it.
@@ -3559,6 +3740,7 @@
       'filter-orders': () => loadOrders(),
       'select-visible': (el) => toggleSelectVisibleProducts(el.checked),
       'product-select': (el) => toggleProductSelection(Number(el.dataset.id), el.checked),
+      'review-setting': (el) => saveAdminReviewSetting(el),
     };
     document.addEventListener('change', (e) => {
       if (!e.target || typeof e.target.closest !== 'function') return;

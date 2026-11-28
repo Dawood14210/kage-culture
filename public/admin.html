@@ -580,6 +580,24 @@
 
       <!-- Reviews tab -->
       <div class="tab-content" id="tab-reviews">
+        <div class="opt-admin-section review-settings-card" id="adminReviewSettingsCard">
+          <div class="opt-admin-header">
+            <div>
+              <h4 class="opt-admin-title">Review Settings</h4>
+              <p class="field-note">Control whether customer reviews are shown on the storefront and whether reviewers need a delivered order.</p>
+            </div>
+          </div>
+          <div class="opt-flags-row review-settings-toggles">
+            <label class="opt-toggle-label">
+              <input type="checkbox" id="reviewsEnabledToggle" data-change="review-setting" checked />
+              <span>Enable customer reviews on storefront</span>
+            </label>
+            <label class="opt-check-label" id="reviewsRequireOrderWrap">
+              <input type="checkbox" id="reviewsRequireOrderToggle" data-change="review-setting" checked />
+              <span>Require a verified delivered order to leave a review</span>
+            </label>
+          </div>
+        </div>
         <div class="reviews-head-row">
           <div class="reports-title">Review Moderation</div>
           <div class="reviews-toolbar">
@@ -644,6 +662,20 @@
         <section class="settings-section">
           <h3 class="settings-title">Settings</h3>
           <p class="settings-lead">Shop-wide controls. Destructive actions are deliberate: nothing here runs automatically.</p>
+          <div class="settings-card">
+            <h4>Customer reviews</h4>
+            <p>Choose whether product reviews appear on the storefront and whether shoppers must verify a delivered order before submitting a review.</p>
+            <div class="opt-flags-row review-settings-toggles">
+              <label class="opt-toggle-label">
+                <input type="checkbox" id="settingsReviewsEnabled" data-change="review-setting" checked />
+                <span>Enable customer reviews on storefront</span>
+              </label>
+              <label class="opt-check-label" id="settingsReviewsRequireOrderWrap">
+                <input type="checkbox" id="settingsReviewsRequireOrder" data-change="review-setting" checked />
+                <span>Require a verified delivered order to leave a review</span>
+              </label>
+            </div>
+          </div>
           <div class="settings-card">
             <h4>Admin accounts</h4>
             <p>Add another admin account without removing existing ones. Every admin password must be at least 14 characters.</p>

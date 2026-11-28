@@ -919,7 +919,7 @@
     }
     .color-stock-row:last-child { border-bottom: none; padding-bottom: 0; }
     .color-stock-head { display: flex; align-items: center; gap: 0.45rem; font-size: 0.78rem; font-weight: 600; color: var(--text-primary); }
-    .color-dot-sm { width: 14px; height: 14px; border-radius: 50%; border: 1px solid rgba(0,0,0,0.2); display: inline-block; flex-shrink: 0; }
+    .color-dot-sm { width: 15px; height: 15px; display: inline-block; flex-shrink: 0; vertical-align: middle; }
     .custom-field-grid {
       display: grid;
       grid-template-columns: 2fr 90px 95px 95px;
@@ -930,8 +930,30 @@
       .custom-field-grid { grid-template-columns: 1fr 1fr; }
     }
     .opt-custom-stock-row { max-width: 340px; display: flex; flex-direction: column; gap: 0.3rem; }
-    .design-combo-details { font-size: 0.76rem; color: var(--text-secondary); }
-    .design-combo-details summary { cursor: pointer; font-weight: 600; color: var(--text-secondary); padding: 0.2rem 0; }
+    .design-combo-details {
+      font-size: 0.78rem; color: var(--text-secondary);
+      border: 1px dashed var(--border-dark); border-radius: var(--radius-sm);
+      padding: 0.55rem 0.75rem; background: var(--bg-elevated);
+    }
+    .design-combo-details summary { cursor: pointer; font-weight: 700; color: var(--text-primary); padding: 0.2rem 0; user-select: none; }
+    .design-combo-hint { font-size: 0.72rem; color: var(--text-muted); margin: 0.35rem 0 0.5rem; }
+    .design-combo-list { display: flex; flex-direction: column; gap: 0.65rem; margin-top: 0.5rem; }
+    .design-combo-item {
+      border: 1px solid var(--border); border-radius: var(--radius-sm);
+      padding: 0.65rem 0.75rem; background: var(--bg-card);
+      display: flex; flex-direction: column; gap: 0.45rem;
+    }
+    .design-combo-item.has-override { border-color: var(--accent, var(--text-primary)); }
+    .design-combo-item-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; }
+    .design-combo-badge {
+      font-size: 0.65rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase;
+      padding: 0.12rem 0.45rem; border-radius: 999px;
+      background: var(--bg-elevated); border: 1px solid var(--border-dark); color: var(--text-secondary);
+    }
+    .design-combo-badge.active { background: var(--green-bg); border-color: var(--green); color: var(--text-success); }
+    .review-settings-card { margin-bottom: 1.2rem; }
+    .review-settings-toggles { margin-top: 0.35rem; flex-direction: column; align-items: flex-start; gap: 0.55rem; }
+    .review-settings-toggles .is-disabled { opacity: 0.55; }
 
     /* ===== REPORTS (P&L) ===== */
     #tab-reports {
@@ -1190,7 +1212,7 @@
     .review-stars .icon.icon-fill{fill:currentColor;stroke:currentColor;}
     .review-stars .icon:not(.icon-fill){fill:none;stroke:currentColor;opacity:0.35;}
     .review-meta{color:var(--text-muted);font-size:0.72rem;margin-left:auto;}
-    .review-comment{font-size:0.85rem;color:var(--text-secondary);line-height:1.55;margin:0 0 0.7rem;}
+    .review-comment{font-size:0.85rem;color:var(--text-secondary);line-height:1.55;margin:0 0 0.7rem;white-space:pre-wrap;overflow-wrap:anywhere;}
     .review-comment.dim{color:var(--text-dim);}
     .review-actions{display:flex;gap:0.5rem;}
     .review-actions button{padding:0.4rem 0.85rem;border-radius:8px;border:1px solid var(--border);background:transparent;color:var(--text-secondary);font-size:0.75rem;font-weight:600;cursor:pointer;transition:background 0.15s ease,color 0.15s ease;}

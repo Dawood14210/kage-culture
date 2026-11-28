@@ -222,7 +222,11 @@ async function run() {
       const data = await r.json();
       assert.equal(r.status, 200, JSON.stringify(data));
       assert.ok(data.url.startsWith('/uploads/'), `Expected /uploads/ URL, got ${data.url}`);
+      assert.ok(data.url.endsWith('.webp'), `Expected primary option image auto-compressed to .webp, got ${data.url}`);
       assert.ok(data.variants && data.variants['400'], '400w responsive variant generated');
+      const primaryDisk = path.join(__dirname, '..', data.url.replace(/^\//, ''));
+      const primaryMeta = await require('sharp')(primaryDisk).metadata();
+      assert.equal(primaryMeta.format, 'webp');
       trackDiskUrl(data.url);
       Object.values(data.variants || {}).forEach(trackDiskUrl);
       return data;
@@ -275,6 +279,7 @@ async function run() {
     fd.append('category', 'graphic-tees');
     fd.append('price', '4200');
     fd.append('unit_cost', '1500');
+    fd.append('description', 'Heavyweight 280 GSM cotton.\n\nDrop-shoulder boxy silhouette.\n  • Screen-printed artwork\n  • Pre-shrunk finish');
     fd.append('sizes', JSON.stringify(['S', 'M', 'L']));
     fd.append('colors_enabled', 'true');
     fd.append('colors_required', 'true');
@@ -506,6 +511,85 @@ async function run() {
     assert.equal(redecremented.json.custom_size_stock_qty, 1);
   });
 
+  await check('Review settings: admin toggles reviews_require_order and reviews_enabled end-to-end', async () => {
+    // 1. Default settings: enabled = true, require_order = true, public Cache-Control with zero Set-Cookie
+    const defRes = await request('GET', '/api/reviews/settings');
+    assert.equal(defRes.status, 200);
+    assert.deepEqual(defRes.json, { reviews_enabled: true, reviews_require_order: true });
+    assert.equal(defRes.headers['set-cookie'], undefined, 'Public /api/reviews/settings never sets CSRF cookie');
+
+    // Submitting without order/phone fails with 400 when reviews_require_order is true
+    const c0 = await getCsrf();
+    const blockedNoOrder = await request('POST', '/api/reviews', {
+      headers: { Cookie: c0.cookie, 'X-CSRF-Token': c0.token },
+      body: { product_id: optionProdId, rating: 5, name: 'Hana', comment: 'First line\nSecond line' }
+    });
+    assert.equal(blockedNoOrder.status, 400);
+
+    // 2. Admin disables order verification (reviews_require_order = false)
+    const c1 = await getCsrf();
+    const patchOpen = await request('PATCH', '/api/admin/review-settings', {
+      headers: { Cookie: `${adminCookie}; ${c1.cookie}`, 'X-CSRF-Token': c1.token },
+      body: { reviews_require_order: false }
+    });
+    assert.equal(patchOpen.status, 200);
+    assert.deepEqual(patchOpen.json, { reviews_enabled: true, reviews_require_order: false });
+
+    // Shopper can now submit a review without any order_number or phone
+    const c2 = await getCsrf();
+    const openReview = await request('POST', '/api/reviews', {
+      headers: { Cookie: c2.cookie, 'X-CSRF-Token': c2.token },
+      body: { product_id: optionProdId, rating: 5, name: 'Hana', comment: 'First line\nSecond line' }
+    });
+    assert.equal(openReview.status, 201, JSON.stringify(openReview.json));
+    assert.equal(openReview.json.approved, true);
+
+    // Public reviews and product aggregates include the open review
+    const pubRevs = await request('GET', `/api/reviews?product_id=${optionProdId}`);
+    assert.equal(pubRevs.status, 200);
+    assert.equal(pubRevs.json.length, 1);
+    assert.equal(pubRevs.json[0].customer_name, 'Hana');
+    assert.equal(pubRevs.json[0].comment, 'First line\nSecond line');
+
+    const prodWithRating = await request('GET', `/api/products/${optionProdId}`);
+    assert.equal(prodWithRating.json.review_count, 1);
+    assert.equal(prodWithRating.json.avg_rating, 5);
+
+    // 3. Admin disables reviews completely (reviews_enabled = false)
+    const c3 = await getCsrf();
+    const patchOff = await request('PATCH', '/api/admin/review-settings', {
+      headers: { Cookie: `${adminCookie}; ${c3.cookie}`, 'X-CSRF-Token': c3.token },
+      body: { reviews_enabled: false }
+    });
+    assert.equal(patchOff.status, 200);
+    assert.deepEqual(patchOff.json, { reviews_enabled: false, reviews_require_order: false });
+
+    // Public GET /api/reviews and /api/reviews/featured return [], POST returns 403, product review_count = 0
+    const hiddenRevs = await request('GET', `/api/reviews?product_id=${optionProdId}`);
+    assert.deepEqual(hiddenRevs.json, []);
+    const hiddenFeatured = await request('GET', '/api/reviews/featured');
+    assert.deepEqual(hiddenFeatured.json, []);
+
+    const c4 = await getCsrf();
+    const rejectedSubmit = await request('POST', '/api/reviews', {
+      headers: { Cookie: c4.cookie, 'X-CSRF-Token': c4.token },
+      body: { product_id: optionProdId, rating: 5, name: 'Kenji', comment: 'Should be blocked' }
+    });
+    assert.equal(rejectedSubmit.status, 403);
+
+    const prodWithoutRating = await request('GET', `/api/products/${optionProdId}`);
+    assert.equal(prodWithoutRating.json.review_count, 0);
+    assert.equal(prodWithoutRating.json.avg_rating, null);
+
+    // Restore reviews_enabled = true (keep reviews_require_order = false for Chromium UI check, then restore default)
+    const c5 = await getCsrf();
+    const restoreOpen = await request('PATCH', '/api/admin/review-settings', {
+      headers: { Cookie: `${adminCookie}; ${c5.cookie}`, 'X-CSRF-Token': c5.token },
+      body: { reviews_enabled: true, reviews_require_order: false }
+    });
+    assert.equal(restoreOpen.status, 200);
+  });
+
   // ------------------------------------------------------------------
   // 4. Real Chromium UI verification (Desktop 1440px + Mobile 375px + Admin)
   // ------------------------------------------------------------------
@@ -518,25 +602,60 @@ async function run() {
       const pageErrors = [];
       page.on('pageerror', (e) => pageErrors.push(e.message));
 
-      await page.goto(`http://127.0.0.1:${PORT}/product/${optionProdId}`, { waitUntil: 'networkidle0' });
+      await page.goto(`http://127.0.0.1:${PORT}/product/${optionProdId}`, { waitUntil: 'domcontentloaded' });
       await waitForCatalog(page);
       await page.waitForSelector('#detailColorPicker .color-swatch-btn');
 
-      // Swatches & design chips rendered
-      const counts = await page.evaluate(() => ({
-        swatches: document.querySelectorAll('#detailColorPicker .color-swatch-btn').length,
-        designs: document.querySelectorAll('#detailDesignPicker .design-btn').length,
-        customBtnVisible: Boolean(document.querySelector('#detailSizePicker .size-btn-custom'))
-      }));
+      // Swatches & design chips rendered + actual SVG fill colors work under strict CSP (zero CSP violations)
+      const cspViolations = [];
+      await page.exposeFunction('__recordCspViolation', (prop) => cspViolations.push(prop));
+      await page.evaluate(() => {
+        document.addEventListener('securitypolicyviolation', (e) => window.__recordCspViolation(e.blockedURI + ':' + e.violatedDirective));
+      });
+
+      const counts = await page.evaluate(() => {
+        const circles = Array.from(document.querySelectorAll('#detailColorPicker .color-swatch-btn svg circle'));
+        const descEl = document.getElementById('detailDesc');
+        return {
+          swatches: document.querySelectorAll('#detailColorPicker .color-swatch-btn').length,
+          swatchFills: circles.map(c => c.getAttribute('fill')),
+          designs: document.querySelectorAll('#detailDesignPicker .design-btn').length,
+          customBtnVisible: Boolean(document.querySelector('#detailSizePicker .size-btn-custom')),
+          descWhiteSpace: descEl ? getComputedStyle(descEl).whiteSpace : '',
+          descText: descEl ? descEl.textContent : ''
+        };
+      });
       assert.equal(counts.swatches, 2);
+      assert.deepEqual(counts.swatchFills, ['#141418', '#96191E'], 'Storefront color swatches render exact hex fills via SVG without CSP stripping');
       assert.equal(counts.designs, 2);
       assert.equal(counts.customBtnVisible, true);
+      assert.equal(counts.descWhiteSpace, 'pre-wrap', 'Description preserves typed line breaks and spacing via pre-wrap');
+      assert.ok(counts.descText.includes('Heavyweight 280 GSM cotton.\n\nDrop-shoulder boxy silhouette.'), 'Description text retains exact newlines');
 
       // Select Crimson + Oni Mask -> main image swaps to comboCrimsonOniImg
-      await page.click('#detailColorPicker .color-swatch-btn[data-color-id="clr_crimson"]');
-      await page.click('#detailDesignPicker .design-btn[data-design-id="dsn_oni"]');
+      // Also verify selecting a color/design scrolls user back up to the product image when scrolled down
+      await page.setViewport({ width: 375, height: 667 });
+      await page.evaluate(() => window.scrollTo(0, 900));
+      const scrollBefore = await page.evaluate(() => window.scrollY);
+      assert.ok(scrollBefore > 200, 'Page scrolled down past main product image on mobile');
+
+      await page.evaluate(() => {
+        document.querySelector('#detailColorPicker .color-swatch-btn[data-color-id="clr_crimson"]').click();
+      });
+      await page.waitForFunction(() => window.scrollY < 180, { timeout: 3000 });
+
+      await page.setViewport({ width: 1440, height: 900 });
+      await page.evaluate(() => {
+        document.querySelector('#detailDesignPicker .design-btn[data-design-id="dsn_oni"]').click();
+      });
       const mainSrc = await page.$eval('#galleryTrack img', (el) => el.getAttribute('src'));
       assert.ok(mainSrc.includes(path.basename(comboCrimsonOniImg)), `Expected combo image, got ${mainSrc}`);
+
+      // Verify review verify-order inputs are hidden when reviews_require_order === false
+      await page.waitForFunction(() => {
+        const verifyEl = document.querySelector('#reviewsSection .review-verify');
+        return verifyEl && verifyEl.hidden === true;
+      });
 
       // For Crimson: S was sold out by earlier order (0), M is 0, L has 1
       const sizeStates = await page.evaluate(() => ({
@@ -547,7 +666,9 @@ async function run() {
       assert.equal(sizeStates.lDisabled, false, 'Crimson L is enabled with stock 1');
 
       // Switch to Custom size -> measurement panel opens & validates required inputs
-      await page.click('#detailSizePicker .size-btn-custom');
+      await page.evaluate(() => {
+        document.querySelector('#detailSizePicker .size-btn-custom').click();
+      });
       const panelHidden = await page.$eval('#detailCustomSizePanel', (el) => el.hidden);
       assert.equal(panelHidden, false, 'Custom size measurement panel becomes visible');
 
@@ -561,17 +682,21 @@ async function run() {
       await page.type('#customField_cf_length', '28');
       await page.click('#addToCartBtn');
 
-      const cartText = await page.$eval('#cartItems', (el) => el.textContent);
-      assert.match(cartText, /Crimson/);
-      assert.match(cartText, /Oni Mask/);
-      assert.match(cartText, /Chest: 40\.5 in/);
+      const cartState = await page.evaluate(() => ({
+        text: document.getElementById('cartItems').textContent,
+        dotFill: document.querySelector('#cartItems svg.color-swatch-dot-inline circle')?.getAttribute('fill') || null
+      }));
+      assert.match(cartState.text, /Crimson/);
+      assert.match(cartState.text, /Oni Mask/);
+      assert.match(cartState.text, /Chest: 40\.5 in/);
+      assert.equal(cartState.dotFill, '#96191E', 'Cart item renders inline SVG color swatch dot');
 
       // Check mobile viewport (375x812) has no horizontal overflow on the product page
       await page.setViewport({ width: 375, height: 812 });
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
       assert.equal(overflow, false, 'No horizontal scroll on 375px mobile detail page with options');
 
-      // Verify Admin panel loads product options into form & displays option meta in Order Drawer
+      // Verify Admin panel loads product options into form, renders SVG swatches, auto-opens customized design-combo overrides, & toggles review settings
       const adminPage = await browser.newPage();
       adminPage.on('pageerror', (e) => pageErrors.push(e.message));
       await adminPage.setViewport({ width: 1440, height: 900 });
@@ -597,7 +722,7 @@ async function run() {
       assert.match(drawerText, /Design: Oni Mask/);
       assert.match(drawerText, /Custom size \(Chest: 42 in, Length: 29\.5 in\)/);
 
-      // Edit the product in Admin and verify Colors, Designs, Custom Size sections hydrate
+      // Edit the product in Admin and verify Colors, Designs, Custom Size sections + SVG color swatches + open combo details
       await adminPage.click('[data-action="close-order-drawer"]');
       await adminPage.click('.sidebar-nav [data-section="products"]');
       await adminPage.waitForSelector(`[data-action="edit-product"][data-id="${optionProdId}"]`);
@@ -609,7 +734,10 @@ async function run() {
         customSizeEnabled: document.getElementById('prodCustomSizeEnabled').checked,
         colorCards: document.querySelectorAll('#adminColorsList .opt-card').length,
         designCards: document.querySelectorAll('#adminDesignsList .opt-card').length,
-        customCards: document.querySelectorAll('#adminCustomFieldsList .opt-card').length
+        customCards: document.querySelectorAll('#adminCustomFieldsList .opt-card').length,
+        matrixSwatchFills: Array.from(document.querySelectorAll('#adminColorStockGrid svg.color-dot-sm circle')).map(c => c.getAttribute('fill')),
+        firstDesignComboOpen: document.querySelector('#adminDesignsList details.design-combo-details')?.open || false,
+        comboSwatchFills: Array.from(document.querySelectorAll('#adminDesignsList details.design-combo-details svg.color-dot-sm circle')).slice(0, 2).map(c => c.getAttribute('fill'))
       }));
       assert.deepEqual(adminFormState, {
         colorsEnabled: true,
@@ -618,11 +746,26 @@ async function run() {
         customSizeEnabled: true,
         colorCards: 2,
         designCards: 2,
-        customCards: 2
+        customCards: 2,
+        matrixSwatchFills: ['#141418', '#96191E'],
+        firstDesignComboOpen: true,
+        comboSwatchFills: ['#141418', '#96191E']
+      });
+
+      // Verify Admin Reviews tab toggles review settings live
+      await adminPage.click('.sidebar-nav [data-section="reviews"]');
+      await adminPage.waitForSelector('#reviewsEnabledToggle');
+      await adminPage.waitForFunction(() => document.getElementById('reviewsRequireOrderToggle').checked === false);
+      await adminPage.click('#reviewsRequireOrderToggle');
+      await adminPage.waitForFunction(async () => {
+        const r = await fetch('/api/reviews/settings');
+        const d = await r.json();
+        return d.reviews_enabled === true && d.reviews_require_order === true;
       });
 
       // Check mobile admin viewport (375x812) has no uncaught errors
       await adminPage.setViewport({ width: 375, height: 812 });
+      assert.deepEqual(cspViolations, [], 'Zero CSP violations on storefront');
       assert.deepEqual(pageErrors, [], 'Zero uncaught browser errors across storefront + admin');
       await page.close();
       await adminPage.close();

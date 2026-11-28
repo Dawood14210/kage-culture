@@ -36,6 +36,10 @@ function cleanDetailCopy(value) {
   return String(value ?? '').replace(/\r\n?/g, '\n').trim().slice(0, 2000) || null;
 }
 
+function cleanDescriptionCopy(value) {
+  return String(value ?? '').replace(/\r\n?/g, '\n').slice(0, 2000);
+}
+
 function respondToProductWriteError(err, res) {
   console.error('products route failed:', err && err.message ? err.message : err);
   if (err && err.publicMessage) {
@@ -243,7 +247,7 @@ module.exports = function createProductRoutes(db) {
       // bloat the row. Empty stays NULL so the storefront can fall back.
       const cleanFabric = cleanDetailCopy(fabric_care);
       const cleanFitGuide = cleanDetailCopy(fit_guide);
-      const result = await db.prepare('INSERT INTO products (name, category, fit, price, sale_price, on_sale, description, fabric_care, fit_guide, sizes, front_image, back_image, extra_images, in_stock, unit_cost, stock_qty, image_variants, colors_json, colors_enabled, colors_required, color_stock_enabled, designs_json, designs_enabled, designs_required, custom_size_enabled, custom_size_stock_qty, custom_size_fields_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(cleanName, cleanCategory, String(fit || '').trim().slice(0, 60), priceVal, salePriceVal, onSale, String(description || '').slice(0, 2000), cleanFabric, cleanFitGuide, JSON.stringify(sizesParsed), frontImage, backImage, JSON.stringify(extraImages), inStock, estCost, stockQty, JSON.stringify(imageVariants), JSON.stringify(colorsList), colorsEnabled ? 1 : 0, colorsRequired ? 1 : 0, colorStockEnabled ? 1 : 0, JSON.stringify(designsList), designsEnabled ? 1 : 0, designsRequired ? 1 : 0, customSizeEnabled ? 1 : 0, customSizeStockQty, JSON.stringify(customFieldsList));
+      const result = await db.prepare('INSERT INTO products (name, category, fit, price, sale_price, on_sale, description, fabric_care, fit_guide, sizes, front_image, back_image, extra_images, in_stock, unit_cost, stock_qty, image_variants, colors_json, colors_enabled, colors_required, color_stock_enabled, designs_json, designs_enabled, designs_required, custom_size_enabled, custom_size_stock_qty, custom_size_fields_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(cleanName, cleanCategory, String(fit || '').trim().slice(0, 60), priceVal, salePriceVal, onSale, cleanDescriptionCopy(description), cleanFabric, cleanFitGuide, JSON.stringify(sizesParsed), frontImage, backImage, JSON.stringify(extraImages), inStock, estCost, stockQty, JSON.stringify(imageVariants), JSON.stringify(colorsList), colorsEnabled ? 1 : 0, colorsRequired ? 1 : 0, colorStockEnabled ? 1 : 0, JSON.stringify(designsList), designsEnabled ? 1 : 0, designsRequired ? 1 : 0, customSizeEnabled ? 1 : 0, customSizeStockQty, JSON.stringify(customFieldsList));
       productShape.invalidateProductAggregates();
       if (colorStockEnabled && colorSizeStockVal) {
         await productOptions.replaceColorSizeStock(db, result.lastInsertRowid, colorSizeStockVal);
@@ -290,7 +294,7 @@ module.exports = function createProductRoutes(db) {
         finalCategory = proposed;
       }
       const finalFit = fit !== undefined && fit !== null ? String(fit).trim().slice(0, 60) : existing.fit;
-      const finalDesc = description !== undefined && description !== null ? String(description).slice(0, 2000) : existing.description;
+      const finalDesc = description !== undefined && description !== null ? cleanDescriptionCopy(description) : existing.description;
       // Undefined keeps what is stored; an explicit empty string clears it
       // (which restores the storefront's generic tab copy).
       const finalFabric = fabric_care !== undefined && fabric_care !== null ? cleanDetailCopy(fabric_care) : existing.fabric_care;

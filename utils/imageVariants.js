@@ -18,6 +18,8 @@ const path = require('path');
 
 const WIDTHS = [400, 800, 1200];
 const QUALITY = 78;
+const PRIMARY_MAX_WIDTH = 1200;
+const PRIMARY_QUALITY = 82;
 const uploadsDir = path.join(__dirname, '..', 'uploads');
 
 const WIDTH_KEYS = new Set(WIDTHS.map(String));
@@ -45,6 +47,38 @@ function variantUrlFor(url, width) {
   return `${dir}${stem}-${width}.webp`;
 }
 
+// Optimise the primary product/option image buffer before storage so even raw
+// API/mobile uploads that bypass canvas compression are auto-compressed to WebP
+// (EXIF-rotated, capped at 1200px wide, animated GIF/WebP preserved).
+async function optimizePrimaryImage(buffer, originalName) {
+  let sharp;
+  try { sharp = require('sharp'); } catch (error) {
+    return { buffer, filename: originalName || 'image.webp' };
+  }
+  try {
+    const meta = await sharp(buffer, { failOn: 'none', animated: true }).metadata();
+    if (!meta || !meta.width || !meta.height) {
+      return { buffer, filename: originalName || 'image.webp' };
+    }
+    if (Number(meta.pages) > 1) {
+      return { buffer, filename: originalName || 'image.gif' };
+    }
+    const compressed = await sharp(buffer, { failOn: 'none' })
+      .rotate()
+      .resize({ width: PRIMARY_MAX_WIDTH, withoutEnlargement: true })
+      .webp({ quality: PRIMARY_QUALITY })
+      .toBuffer();
+    const stem = path.basename(originalName || 'image', path.extname(originalName || '')) || 'image';
+    // If the input was already a smaller WebP (e.g. client-compressed), keep the smaller buffer.
+    if (meta.format === 'webp' && Number(meta.width) <= PRIMARY_MAX_WIDTH && compressed.length >= buffer.length) {
+      return { buffer, filename: `${stem}.webp` };
+    }
+    return { buffer: compressed, filename: `${stem}.webp` };
+  } catch (error) {
+    return { buffer, filename: originalName || 'image.webp' };
+  }
+}
+
 // Resize buffer into the configured widths. Never upscales; the source's own
 // width and quality stay untouched. Returns null on ANY failure.
 async function generateVariants(buffer) {
@@ -54,7 +88,7 @@ async function generateVariants(buffer) {
     return null;
   }
   try {
-    const image = sharp(buffer, { failOn: 'none' });
+    const image = sharp(buffer, { failOn: 'none' }).rotate();
     const meta = await image.metadata();
     const sourceWidth = Number(meta && meta.width) || 0;
     const out = {};
@@ -90,11 +124,13 @@ async function persistVariant(variantUrl, data) {
 }
 
 // Persist a freshly-persisted image's variants. Returns {url, variants|null}.
-// The original upload already succeeded before this runs, so callers keep the
-// original URL whatever happens here.
+// Primary image is auto-compressed to WebP first (fallback to raw bytes if
+// undecodable), while responsive 400/800/1200 derivatives are generated from
+// the original upload buffer so 1600px+ sources still produce a 1200px variant.
 async function persistImageVariants(buffer, originalName) {
   const { persistImage } = require('./helpers');
-  const url = await persistImage(buffer, originalName);
+  const primary = await optimizePrimaryImage(buffer, originalName);
+  const url = await persistImage(primary.buffer, primary.filename);
   const generated = await generateVariants(buffer);
   if (!generated) return { url, variants: null };
   const variants = {};
