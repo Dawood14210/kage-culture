@@ -1470,7 +1470,10 @@
     .drawer-note { font-size:.68rem; color:var(--text-muted); margin-top:var(--space-2); }
 
     /* Login: centred brand card with the self-hosted emblem. */
-    .login-mark { display:block; width:52px; height:52px; object-fit:contain; margin:0 auto var(--space-3); }
+    .login-logo { display:block; width:200px; max-width:72%; height:auto; object-fit:contain; margin:0 auto var(--space-3); }
+    .login-logo-dark { display:none; }
+    [data-theme="dark"] .login-logo-light { display:none; }
+    [data-theme="dark"] .login-logo-dark { display:block; }
     .login-card { padding:var(--space-6); }
     .login-card h1 { font-size:1.95rem; }
     .login-card p { margin-bottom:var(--space-5); }

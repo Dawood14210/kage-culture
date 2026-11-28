@@ -3186,6 +3186,13 @@ async function ready(win) {
       for (let i = 0; i < 40 && adminPage.window.document.getElementById('loginPage').style.display !== 'flex'; i++) await wait(50);
       const aw = adminPage.window, ad = aw.document;
       assert.equal(ad.getElementById('loginView').tagName, 'FORM', 'the admin sign-in card is a real <form> (Enter signs in)');
+      const loginLogo = ad.querySelector('.login-logo-light');
+      assert.ok(loginLogo, 'the login card shows the KAGE Culture wordmark logo');
+      assert.match(loginLogo.getAttribute('src'), /kage-horizontal-light\.svg$/, 'the login logo is the storefront horizontal wordmark');
+      assert.equal(loginLogo.getAttribute('alt'), 'KAGE Culture');
+      assert.match(ad.querySelector('.login-logo-dark').getAttribute('src'), /kage-horizontal-dark\.svg$/, 'a light-on-dark wordmark exists for saved dark mode');
+      assert.doesNotMatch(adminHtml, /kage-mark-light\.png/, 'the old tiny emblem is no longer used on the login card');
+      assert.match(adminHtml, /\[data-theme="dark"\] \.login-logo-light \{ display:none; \}/, 'dark mode swaps the wordmark colours');
       assert.equal(ad.getElementById('loginView').dataset.form, 'admin-login', 'it is routed by the delegated submit listener');
       const adminBundle = readFileSync(join(__dirname, '..', 'public', 'admin.js'), 'utf8');
       assert.doesNotMatch(adminBundle, /prompt\(/, 'the admin reset request no longer opens a window.prompt()');
