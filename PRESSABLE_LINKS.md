@@ -167,7 +167,7 @@ Legend: **✅** works as labelled · **⚠️** works but with a caveat · **�
 | Page | Pressable things → effect |
 |---|---|
 | About `/about` | Static story; footer & nav only. |
-| Contact `/contact` | WhatsApp card → `wa.me/923228042633`; **Order Support → Track Order** (`/tracking`); "message us on WhatsApp"; Instagram card → `instagram.com/kage__culture`; Email card → `mailto:kageculture01@gmail.com`; "← Back to Shop". |
+| Contact `/contact` | WhatsApp card → `wa.me/923228042633`; **Order Support → Track Order** (`/tracking`); "message us on WhatsApp"; Instagram card → `https://www.instagram.com/kage__culture?cnvx=MTYxaWpyNWJjY2l0dw==`; Email card → `mailto:kageculture01@gmail.com`; "← Back to Shop". |
 | Shipping `/shipping` | Static policy (contains a leftover *"Free-shipping threshold: TODO"* line). |
 | Returns `/returns` | Static policy + WhatsApp link + Back to Shop. |
 | Terms `/terms` | Static + WhatsApp link + internal link to Returns + Back to Shop. |
@@ -181,7 +181,7 @@ Legend: **✅** works as labelled · **⚠️** works but with a caveat · **�
 | Element | Line | Press → what happens |
 |---|---|---|
 | Help links: About / Contact / Track Order / Shipping / Returns & Refunds / Privacy Policy / Terms of Service | 4063-4069 | SPA-navigate to the matching page. |
-| Social icons: Instagram (`instagram.com/kage__culture`), Snapchat (`snapchat.com/add/kage_culture`), Email (Gmail compose to kageculture01@gmail.com), Etsy (`etsy.com/shop/kageinetsy22`), WhatsApp (`wa.me/923228042633`) | 4075-4087 | Open in a new tab. |
+| Social icons: Instagram (`https://www.instagram.com/kage__culture?cnvx=MTYxaWpyNWJjY2l0dw==`), Snapchat (`snapchat.com/add/kage_culture`), Email (Gmail compose to kageculture01@gmail.com), Etsy (`etsy.com/shop/kageinetsy22`), WhatsApp (`wa.me/923228042633`) | 4075-4087 | Open in a new tab. |
 | @kage__culture handle | 4091 | Instagram profile, new tab. |
 | **Subscribe** (newsletter) | 4098 | `subscribeNewsletter()` → `POST /api/newsletter` → inline "Welcome to the clan!" message. |
 | Footer bottom Privacy / Terms | 4109/4111 | SPA-navigate. |

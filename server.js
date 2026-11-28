@@ -1224,6 +1224,30 @@ async function bootstrapData() {
   return complete;
 }
 
+// Add kage.culture01@gmail.com alongside any existing admin account without
+// touching or removing existing admins. Only acts once an initial admin row
+// exists so fresh/setup databases are unaffected, and reuses the existing
+// admin's bcrypt hash so zero secrets sit in source code while the owner can
+// sign in right away (and change/reset its password independently at any time).
+const EXTRA_ADMIN_EMAIL = 'kage.culture01@gmail.com';
+let _extraAdminChecked = false;
+async function ensureExtraAdmin() {
+  if (_extraAdminChecked) return;
+  try {
+    const anyAdmin = await db.prepare('SELECT id, password_hash FROM admin ORDER BY id ASC LIMIT 1').get();
+    if (!anyAdmin) return; // wait until the first admin exists
+    const existing = await db.prepare('SELECT id FROM admin WHERE LOWER(TRIM(email)) = ?').get(EXTRA_ADMIN_EMAIL);
+    if (!existing) {
+      await db.prepare('INSERT INTO admin (email, password_hash) VALUES (?, ?)').run(EXTRA_ADMIN_EMAIL, anyAdmin.password_hash);
+      await db.save();
+      console.log(`👤 Added admin account ${EXTRA_ADMIN_EMAIL} (existing admin accounts preserved)`);
+    }
+    _extraAdminChecked = true;
+  } catch (e) {
+    console.error('ensureExtraAdmin skipped:', e.message);
+  }
+}
+
 // ── Start ─────────────────────────────────────────────────────
 // Idempotent bootstrap: init DB → seed → register routes. Safe to call from
 // local dev, Vercel serverless, and tests.
@@ -1236,6 +1260,7 @@ async function ensureReady() {
   if (!_bootstrapDone) {
     if (await bootstrapData()) _bootstrapDone = true;
   }
+  await ensureExtraAdmin();
 
   // Register routes (guard so repeated invocations don't double-register)
   if (!app._kageRoutesRegistered) {

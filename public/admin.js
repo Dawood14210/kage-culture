@@ -2417,6 +2417,63 @@
       if (name === 'reports') { loadPnlStats(); loadSalesSummary(); }
       if (name === 'reviews') loadReviews();
       if (name === 'homepage') loadCategoryCards();
+      if (name === 'settings') loadAdminAccounts();
+    }
+
+    async function loadAdminAccounts() {
+      const list = document.getElementById('adminAccountsList');
+      if (!list) return;
+      try {
+        const res = await fetch('/api/admin/accounts?_=' + Date.now(), { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json();
+        const admins = Array.isArray(data && data.admins) ? data.admins : [];
+        list.innerHTML = admins.map(function(a) {
+          const added = a.created_at ? 'Added ' + esc(String(a.created_at).replace('T', ' ').slice(0, 10)) : '';
+          return '<li class="admin-account-item"><span>' + esc(a.email || '') + '</span>'
+            + (added ? '<span class="admin-account-meta">' + added + '</span>' : '') + '</li>';
+        }).join('');
+      } catch (e) { /* leave existing list */ }
+    }
+
+    async function handleCreateAdmin(e) {
+      if (e && typeof e.preventDefault === 'function') e.preventDefault();
+      const emailEl = document.getElementById('newAdminEmail');
+      const pwEl = document.getElementById('newAdminPassword');
+      const errEl = document.getElementById('createAdminError');
+      const submitBtn = document.getElementById('createAdminSubmit');
+      if (errEl) errEl.textContent = '';
+      const email = emailEl ? emailEl.value.trim().toLowerCase() : '';
+      const password = pwEl ? pwEl.value : '';
+      if (!email || !password) {
+        if (errEl) errEl.textContent = 'Email and password are required.';
+        return;
+      }
+      if (password.length < 14) {
+        if (errEl) errEl.textContent = 'Password must be at least 14 characters.';
+        return;
+      }
+      btnLoading(submitBtn, true, 'Adding…');
+      try {
+        const res = await fetch('/api/admin/create', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: email, password: password })
+        });
+        const data = await res.json().catch(function() { return {}; });
+        if (!res.ok) {
+          if (errEl) errEl.textContent = data.error || 'Could not create admin account.';
+          return;
+        }
+        if (emailEl) emailEl.value = '';
+        if (pwEl) pwEl.value = '';
+        showAdminToast('Admin account added for ' + email + '. Existing admins are unchanged.', 'success');
+        loadAdminAccounts();
+      } catch (err) {
+        if (errEl) errEl.textContent = 'Connection error. Please try again.';
+      } finally {
+        btnLoading(submitBtn, false);
+      }
     }
 
     // Danger zone: a deliberate, typed wipe. The server writes two backups
@@ -2845,6 +2902,7 @@
       'save-product': handleSaveProduct,
       'admin-login': (e) => { e.preventDefault(); handleLogin(); },
       'admin-reset-request': submitPasswordResetRequest,
+      'create-admin': handleCreateAdmin,
     };
     document.addEventListener('submit', (e) => {
       if (!e.target || typeof e.target.closest !== 'function') return;

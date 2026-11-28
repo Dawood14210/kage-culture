@@ -564,6 +564,25 @@
         <section class="settings-section">
           <h3 class="settings-title">Settings</h3>
           <p class="settings-lead">Shop-wide controls. Destructive actions are deliberate: nothing here runs automatically.</p>
+          <div class="settings-card">
+            <h4>Admin accounts</h4>
+            <p>Add another admin account without removing existing ones. Every admin password must be at least 14 characters.</p>
+            <ul class="admin-account-list" id="adminAccountsList" aria-live="polite"></ul>
+            <form class="admin-create-form" id="createAdminForm" data-form="create-admin" novalidate>
+              <div class="admin-create-fields">
+                <div>
+                  <label for="newAdminEmail">Admin email</label>
+                  <input type="email" id="newAdminEmail" autocomplete="off" placeholder="kage.culture01@gmail.com" required />
+                </div>
+                <div>
+                  <label for="newAdminPassword">Password (14+ characters)</label>
+                  <input type="password" id="newAdminPassword" autocomplete="new-password" minlength="14" placeholder="At least 14 characters" required />
+                </div>
+              </div>
+              <div class="error" id="createAdminError" role="alert"></div>
+              <button type="submit" class="btn-primary" id="createAdminSubmit">Add admin account</button>
+            </form>
+          </div>
           <div class="settings-card danger-zone">
             <h4>Clear all orders</h4>
             <p>Deletes every order in the shop. Two timestamped backups (CSV + JSON) are written first; if either backup fails, nothing is deleted.</p>

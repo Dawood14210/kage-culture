@@ -1511,6 +1511,18 @@
     .settings-card h4 { font-family:'Anton',sans-serif; letter-spacing:.06em; text-transform:uppercase; margin:0 0 var(--space-2); }
     .settings-card p, .settings-card li { color:var(--text-secondary); font-size:.8rem; line-height:1.6; }
     .settings-card ul { margin:0 0 var(--space-5); padding-left:1.2rem; }
+    .admin-account-list { list-style:none; padding-left:0 !important; margin:var(--space-3) 0 var(--space-4) !important; display:flex; flex-direction:column; gap:var(--space-2); }
+    .admin-account-list:empty { display:none; }
+    .admin-account-item { display:flex; align-items:center; justify-content:space-between; gap:var(--space-2); padding:var(--space-2) var(--space-3); background:var(--bg-elevated); border:1px solid var(--border); border-radius:var(--radius-sm); font-size:.8rem; color:var(--text-primary); }
+    .admin-account-meta { font-size:.7rem; color:var(--text-muted); }
+    .admin-create-form { margin-top:var(--space-3); }
+    .admin-create-fields { display:grid; grid-template-columns:1fr 1fr; gap:var(--space-3); margin-bottom:var(--space-3); }
+    .admin-create-form label { display:block; margin:0 0 var(--space-1); font-size:.7rem; font-weight:700; letter-spacing:.06em; text-transform:uppercase; color:var(--text-secondary); }
+    .admin-create-form input { width:100%; min-height:44px; padding:0.65rem 0.8rem; border:1px solid var(--border-dark); border-radius:var(--radius-sm); background:var(--bg-elevated); color:var(--text-primary); font:0.85rem 'Archivo',sans-serif; }
+    .admin-create-form .error { margin:0 0 var(--space-3); padding:var(--space-2) var(--space-3); background:var(--red-subtle); border:1px solid var(--red); border-radius:var(--radius-sm); color:var(--text-danger); font-size:.8rem; }
+    .admin-create-form .error:empty { display:none; }
+    .admin-create-form .btn-primary { min-height:44px; padding:0.65rem 1.2rem; font:700 .78rem 'Archivo',sans-serif; letter-spacing:.06em; text-transform:uppercase; cursor:pointer; }
+    @media (max-width:640px) { .admin-create-fields { grid-template-columns:1fr; } }
     .danger-zone { border-color:var(--red); }
     .danger-zone h4 { color:var(--text-danger); }
     .clear-modal-card { max-width:480px; }
