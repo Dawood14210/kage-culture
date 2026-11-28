@@ -32,6 +32,16 @@ module.exports = {
   // Product images: front + back + up to this many extra gallery photos
   MAX_EXTRA_IMAGES: 4,
 
+  // Optional product options (Colors, Designs, Custom Size measurement fields)
+  MAX_PRODUCT_COLORS: 16,
+  MAX_PRODUCT_DESIGNS: 16,
+  MAX_CUSTOM_SIZE_FIELDS: 12,
+  MAX_OPTION_NAME_LENGTH: 40,
+  MAX_FIELD_LABEL_LENGTH: 60,
+  MAX_FIELD_HELPER_LENGTH: 160,
+  MAX_CUSTOM_MEASUREMENT_VALUE: 1000,
+  CUSTOM_SIZE_TOKEN: 'Custom',
+
   // How long aggregated sold counts (per product) are reused before the
   // single SQL aggregate is recomputed. Order writes invalidate immediately.
   SOLD_COUNT_CACHE_MS: 60 * 1000,

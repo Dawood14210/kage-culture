@@ -827,6 +827,9 @@
       extraImageItems = originalExtraUrls.map(url => ({ url, blob: null }));
       renderExtraPreviews();
 
+      // Optional product options: Colors, Designs, Custom Size
+      loadProductOptionsIntoForm(p);
+
       document.getElementById('saveBtn').textContent = 'Update Product';
       document.getElementById('cancelBtn').style.display = 'block';
       switchSection('add');
@@ -877,6 +880,521 @@
       if (!chip) return;
       chip.setAttribute('aria-pressed', chip.getAttribute('aria-pressed') === 'true' ? 'false' : 'true');
       renderSizeStockInputs(readSizeStockInputs(), '');
+      renderAdminColorStockMatrix();
+    });
+
+    // ================================================================
+    // OPTIONAL PRODUCT OPTIONS (Colors, Designs, Custom Size)
+    // ================================================================
+    let formColorsState = [];
+    let formDesignsState = [];
+    let formCustomFieldsState = [];
+    let formColorSizeStockState = {};
+    let formOptionImageVariants = {};
+    let optionUploadInFlight = 0;
+
+    function mintLocalOptionId(prefix) {
+      return prefix + '_' + Math.random().toString(36).slice(2, 10);
+    }
+
+    function resetProductOptionsState() {
+      formColorsState = [];
+      formDesignsState = [];
+      formCustomFieldsState = [];
+      formColorSizeStockState = {};
+      formOptionImageVariants = {};
+      const cEn = document.getElementById('prodColorsEnabled');
+      const cReq = document.getElementById('prodColorsRequired');
+      const cStk = document.getElementById('prodColorStockEnabled');
+      const dEn = document.getElementById('prodDesignsEnabled');
+      const dReq = document.getElementById('prodDesignsRequired');
+      const csEn = document.getElementById('prodCustomSizeEnabled');
+      const csStk = document.getElementById('prodCustomSizeStock');
+      if (cEn) cEn.checked = false;
+      if (cReq) cReq.checked = false;
+      if (cStk) cStk.checked = false;
+      if (dEn) dEn.checked = false;
+      if (dReq) dReq.checked = false;
+      if (csEn) csEn.checked = false;
+      if (csStk) csStk.value = '';
+      syncAdminOptionVisibility();
+      renderAdminColors();
+      renderAdminDesigns();
+      renderAdminCustomFields();
+      renderAdminColorStockMatrix();
+    }
+
+    function loadProductOptionsIntoForm(p) {
+      formColorsState = (Array.isArray(p.colors) ? p.colors : []).map(c => ({
+        id: c.id || mintLocalOptionId('clr'),
+        name: c.name || '',
+        hex: c.hex || '#1A1815',
+        front_image: c.front_image || null,
+        back_image: c.back_image || null,
+        extra_images: Array.isArray(c.extra_images) ? [...c.extra_images] : []
+      }));
+      formDesignsState = (Array.isArray(p.designs) ? p.designs : []).map(d => {
+        const comboCopy = {};
+        if (d.color_images && typeof d.color_images === 'object') {
+          for (const [cid, entry] of Object.entries(d.color_images)) {
+            if (!entry) continue;
+            comboCopy[cid] = {
+              front_image: entry.front_image || null,
+              back_image: entry.back_image || null,
+              extra_images: Array.isArray(entry.extra_images) ? [...entry.extra_images] : []
+            };
+          }
+        }
+        return {
+          id: d.id || mintLocalOptionId('dsn'),
+          name: d.name || '',
+          thumbnail: d.thumbnail || null,
+          front_image: d.front_image || null,
+          back_image: d.back_image || null,
+          extra_images: Array.isArray(d.extra_images) ? [...d.extra_images] : [],
+          color_images: comboCopy
+        };
+      });
+      formCustomFieldsState = (Array.isArray(p.custom_size_fields) ? p.custom_size_fields : []).map(f => ({
+        id: f.id || mintLocalOptionId('fld'),
+        label: f.label || '',
+        unit: f.unit === 'cm' ? 'cm' : 'in',
+        min: f.min != null ? String(f.min) : '',
+        max: f.max != null ? String(f.max) : '',
+        required: f.required !== false,
+        helper: f.helper || ''
+      }));
+      formColorSizeStockState = {};
+      if (p.color_size_stock && typeof p.color_size_stock === 'object') {
+        for (const [cid, bySz] of Object.entries(p.color_size_stock)) {
+          formColorSizeStockState[cid] = {};
+          for (const [sz, q] of Object.entries(bySz || {})) {
+            formColorSizeStockState[cid][sz] = q != null ? String(q) : '';
+          }
+        }
+      }
+      formOptionImageVariants = (p.image_variants && typeof p.image_variants === 'object') ? { ...p.image_variants } : {};
+      document.getElementById('prodColorsEnabled').checked = Boolean(p.colors_enabled);
+      document.getElementById('prodColorsRequired').checked = Boolean(p.colors_required);
+      document.getElementById('prodColorStockEnabled').checked = Boolean(p.color_stock_enabled);
+      document.getElementById('prodDesignsEnabled').checked = Boolean(p.designs_enabled);
+      document.getElementById('prodDesignsRequired').checked = Boolean(p.designs_required);
+      document.getElementById('prodCustomSizeEnabled').checked = Boolean(p.custom_size_enabled);
+      document.getElementById('prodCustomSizeStock').value = p.custom_size_stock_qty != null ? String(p.custom_size_stock_qty) : '';
+      syncAdminOptionVisibility();
+      renderAdminColors();
+      renderAdminDesigns();
+      renderAdminCustomFields();
+      renderAdminColorStockMatrix();
+    }
+
+    function syncAdminOptionVisibility() {
+      const cOn = document.getElementById('prodColorsEnabled').checked;
+      const csOn = cOn && document.getElementById('prodColorStockEnabled').checked;
+      const dOn = document.getElementById('prodDesignsEnabled').checked;
+      const custOn = document.getElementById('prodCustomSizeEnabled').checked;
+      document.getElementById('adminColorsBody').hidden = !cOn;
+      document.getElementById('adminColorStockBlock').hidden = !csOn;
+      document.getElementById('adminDesignsBody').hidden = !dOn;
+      document.getElementById('adminCustomSizeBody').hidden = !custOn;
+    }
+
+    ['prodColorsEnabled', 'prodColorStockEnabled', 'prodDesignsEnabled', 'prodCustomSizeEnabled'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.addEventListener('change', () => {
+        if (id === 'prodColorsEnabled' && el.checked && !formColorsState.length) addColorOption();
+        if (id === 'prodDesignsEnabled' && el.checked && !formDesignsState.length) addDesignOption();
+        if (id === 'prodCustomSizeEnabled' && el.checked && !formCustomFieldsState.length) addCustomFieldOption();
+        syncAdminOptionVisibility();
+        renderAdminColorStockMatrix();
+      });
+    });
+
+    function snapshotColorStockInputs() {
+      document.querySelectorAll('#adminColorStockGrid input[data-color-id][data-size]').forEach(inp => {
+        const cid = inp.dataset.colorId;
+        const sz = inp.dataset.size;
+        if (!formColorSizeStockState[cid]) formColorSizeStockState[cid] = {};
+        formColorSizeStockState[cid][sz] = inp.value.trim();
+      });
+    }
+
+    function renderAdminColorStockMatrix() {
+      const grid = document.getElementById('adminColorStockGrid');
+      if (!grid) return;
+      snapshotColorStockInputs();
+      const sizes = selectedSizes();
+      if (!formColorsState.length) {
+        grid.innerHTML = '<div class="size-stock-empty">Add at least one color above to set stock per color.</div>';
+        return;
+      }
+      if (!sizes.length) {
+        grid.innerHTML = '<div class="size-stock-empty">Select at least one standard size above.</div>';
+        return;
+      }
+      grid.innerHTML = formColorsState.map(c => {
+        const bySz = formColorSizeStockState[c.id] || {};
+        const cells = sizes.map(sz => {
+          const val = bySz[sz] !== undefined ? bySz[sz] : '0';
+          return `<label class="size-stock-cell"><span>${esc(sz)}</span><input type="number" min="0" step="1" inputmode="numeric" data-color-id="${esc(c.id)}" data-size="${esc(sz)}" value="${esc(val)}" placeholder="0" /></label>`;
+        }).join('');
+        return `<div class="color-stock-row">
+          <div class="color-stock-head"><span class="color-dot-sm" style="background-color:${esc(c.hex || '#1A1815')}"></span><span>${esc(c.name || 'Unnamed color')}</span></div>
+          <div class="size-stock-grid">${cells}</div>
+        </div>`;
+      }).join('');
+    }
+
+    function renderSingleSlotHtml(kind, idx, slot, url, label, comboColorId) {
+      const cAttr = comboColorId ? ` data-combo-color="${esc(comboColorId)}"` : '';
+      const thumb = url
+        ? `<div class="opt-slot-thumb"><img src="${esc(url)}" alt="" /><button type="button" data-action="opt-clear-img" data-kind="${esc(kind)}" data-idx="${idx}" data-slot="${esc(slot)}"${cAttr} aria-label="Remove ${esc(label)}">×</button></div>`
+        : '<span class="hint hint-muted">None</span>';
+      return `<div class="opt-slot">
+        <div class="opt-slot-head"><span>${esc(label)}</span></div>
+        <div class="opt-slot-preview">${thumb}</div>
+        <label class="opt-upload-btn">Upload<input type="file" accept="image/jpeg,image/png,image/gif,image/webp" data-opt-upload="${esc(kind)}" data-idx="${idx}" data-slot="${esc(slot)}"${cAttr} /></label>
+      </div>`;
+    }
+
+    function renderExtraSlotHtml(kind, idx, urls, comboColorId) {
+      const list = Array.isArray(urls) ? urls : [];
+      const cAttr = comboColorId ? ` data-combo-color="${esc(comboColorId)}"` : '';
+      const thumbs = list.length
+        ? list.map((u, eIdx) => `<div class="opt-slot-thumb"><img src="${esc(u)}" alt="" /><button type="button" data-action="opt-remove-extra" data-kind="${esc(kind)}" data-idx="${idx}" data-extra-idx="${eIdx}"${cAttr} aria-label="Remove gallery image ${eIdx + 1}">×</button></div>`).join('')
+        : '<span class="hint hint-muted">Up to 4</span>';
+      return `<div class="opt-slot">
+        <div class="opt-slot-head"><span>Gallery (${list.length}/4)</span></div>
+        <div class="opt-slot-preview">${thumbs}</div>
+        ${list.length < 4 ? `<label class="opt-upload-btn">+ Add<input type="file" accept="image/jpeg,image/png,image/gif,image/webp" multiple data-opt-upload="${esc(kind)}" data-idx="${idx}" data-slot="extra_images"${cAttr} /></label>` : ''}
+      </div>`;
+    }
+
+    function renderAdminColors() {
+      const wrap = document.getElementById('adminColorsList');
+      if (!wrap) return;
+      snapshotColorStockInputs();
+      if (!formColorsState.length) {
+        wrap.innerHTML = '<div class="size-stock-empty">No colors added yet.</div>';
+        return;
+      }
+      wrap.innerHTML = formColorsState.map((c, idx) => `
+        <div class="opt-card" data-color-idx="${idx}">
+          <div class="opt-card-top">
+            <input type="text" maxlength="40" placeholder="Color name (e.g. Obsidian Black)" value="${esc(c.name)}" data-opt-field="color-name" data-idx="${idx}" aria-label="Color name" />
+            <div class="opt-hex-group">
+              <input type="color" value="${/^#[0-9A-Fa-f]{6}$/.test(c.hex) ? esc(c.hex) : '#1A1815'}" data-opt-field="color-picker" data-idx="${idx}" aria-label="Swatch color picker" />
+              <input type="text" maxlength="7" value="${esc(c.hex)}" data-opt-field="color-hex" data-idx="${idx}" placeholder="#1A1815" aria-label="Hex color code" />
+            </div>
+            <div class="opt-card-actions">
+              <button type="button" class="opt-icon-btn" data-action="move-color" data-idx="${idx}" data-dir="-1" ${idx === 0 ? 'disabled' : ''} aria-label="Move color up">↑</button>
+              <button type="button" class="opt-icon-btn" data-action="move-color" data-idx="${idx}" data-dir="1" ${idx === formColorsState.length - 1 ? 'disabled' : ''} aria-label="Move color down">↓</button>
+              <button type="button" class="opt-icon-btn opt-danger" data-action="remove-color" data-idx="${idx}" aria-label="Delete color">Delete</button>
+            </div>
+          </div>
+          <div class="opt-media-row">
+            ${renderSingleSlotHtml('color', idx, 'front_image', c.front_image, 'Front Image')}
+            ${renderSingleSlotHtml('color', idx, 'back_image', c.back_image, 'Back Image')}
+            ${renderExtraSlotHtml('color', idx, c.extra_images)}
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function renderAdminDesigns() {
+      const wrap = document.getElementById('adminDesignsList');
+      if (!wrap) return;
+      if (!formDesignsState.length) {
+        wrap.innerHTML = '<div class="size-stock-empty">No designs added yet.</div>';
+        return;
+      }
+      wrap.innerHTML = formDesignsState.map((d, idx) => {
+        const comboSection = formColorsState.length ? `
+          <details class="design-combo-details">
+            <summary>Color-specific overrides for "${esc(d.name || 'this design')}" (optional)</summary>
+            <div class="opt-card-list" style="margin-top:0.5rem;">
+              ${formColorsState.map(c => {
+                const entry = (d.color_images && d.color_images[c.id]) || { front_image: null, back_image: null, extra_images: [] };
+                return `<div class="opt-subpanel">
+                  <div class="color-stock-head"><span class="color-dot-sm" style="background-color:${esc(c.hex || '#1A1815')}"></span><span>${esc(c.name || 'Unnamed color')}</span></div>
+                  <div class="opt-media-row">
+                    ${renderSingleSlotHtml('design-combo', idx, 'front_image', entry.front_image, 'Front', c.id)}
+                    ${renderSingleSlotHtml('design-combo', idx, 'back_image', entry.back_image, 'Back', c.id)}
+                    ${renderExtraSlotHtml('design-combo', idx, entry.extra_images, c.id)}
+                  </div>
+                </div>`;
+              }).join('')}
+            </div>
+          </details>` : '';
+        return `
+        <div class="opt-card" data-design-idx="${idx}">
+          <div class="opt-card-top">
+            <input type="text" maxlength="40" placeholder="Design name (e.g. Oni Backprint)" value="${esc(d.name)}" data-opt-field="design-name" data-idx="${idx}" aria-label="Design name" />
+            <div class="opt-card-actions">
+              <button type="button" class="opt-icon-btn" data-action="move-design" data-idx="${idx}" data-dir="-1" ${idx === 0 ? 'disabled' : ''} aria-label="Move design up">↑</button>
+              <button type="button" class="opt-icon-btn" data-action="move-design" data-idx="${idx}" data-dir="1" ${idx === formDesignsState.length - 1 ? 'disabled' : ''} aria-label="Move design down">↓</button>
+              <button type="button" class="opt-icon-btn opt-danger" data-action="remove-design" data-idx="${idx}" aria-label="Delete design">Delete</button>
+            </div>
+          </div>
+          <div class="opt-media-row">
+            ${renderSingleSlotHtml('design', idx, 'thumbnail', d.thumbnail, 'Button Thumbnail')}
+            ${renderSingleSlotHtml('design', idx, 'front_image', d.front_image, 'Front Image')}
+            ${renderSingleSlotHtml('design', idx, 'back_image', d.back_image, 'Back Image')}
+            ${renderExtraSlotHtml('design', idx, d.extra_images)}
+          </div>
+          ${comboSection}
+        </div>`;
+      }).join('');
+    }
+
+    function renderAdminCustomFields() {
+      const wrap = document.getElementById('adminCustomFieldsList');
+      if (!wrap) return;
+      if (!formCustomFieldsState.length) {
+        wrap.innerHTML = '<div class="size-stock-empty">No measurement fields yet — customers can still select Custom size, or add fields like Chest, Length, Shoulder, Waist, Inseam.</div>';
+        return;
+      }
+      wrap.innerHTML = formCustomFieldsState.map((f, idx) => `
+        <div class="opt-card" data-field-idx="${idx}">
+          <div class="custom-field-grid">
+            <div>
+              <label>Field Label *</label>
+              <input type="text" maxlength="60" placeholder="e.g. Chest, Length, Waist" value="${esc(f.label)}" data-opt-field="cf-label" data-idx="${idx}" />
+            </div>
+            <div>
+              <label>Unit</label>
+              <select data-opt-field="cf-unit" data-idx="${idx}">
+                <option value="in"${f.unit === 'in' ? ' selected' : ''}>in</option>
+                <option value="cm"${f.unit === 'cm' ? ' selected' : ''}>cm</option>
+              </select>
+            </div>
+            <div>
+              <label>Min</label>
+              <input type="number" step="0.1" min="0" max="1000" placeholder="Optional" value="${esc(f.min)}" data-opt-field="cf-min" data-idx="${idx}" />
+            </div>
+            <div>
+              <label>Max</label>
+              <input type="number" step="0.1" min="0.1" max="1000" placeholder="Optional" value="${esc(f.max)}" data-opt-field="cf-max" data-idx="${idx}" />
+            </div>
+          </div>
+          <div class="opt-card-top">
+            <input type="text" maxlength="160" placeholder="Helper note (optional, e.g. Measure pit-to-pit flat)" value="${esc(f.helper)}" data-opt-field="cf-helper" data-idx="${idx}" aria-label="Helper note" />
+            <label class="opt-check-label">
+              <input type="checkbox" data-opt-field="cf-required" data-idx="${idx}" ${f.required ? 'checked' : ''} />
+              <span>Required</span>
+            </label>
+            <div class="opt-card-actions">
+              <button type="button" class="opt-icon-btn" data-action="move-custom-field" data-idx="${idx}" data-dir="-1" ${idx === 0 ? 'disabled' : ''} aria-label="Move field up">↑</button>
+              <button type="button" class="opt-icon-btn" data-action="move-custom-field" data-idx="${idx}" data-dir="1" ${idx === formCustomFieldsState.length - 1 ? 'disabled' : ''} aria-label="Move field down">↓</button>
+              <button type="button" class="opt-icon-btn opt-danger" data-action="remove-custom-field" data-idx="${idx}" aria-label="Delete field">Delete</button>
+            </div>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function addColorOption() {
+      if (formColorsState.length >= 16) { showAdminToast('Maximum 16 colors per product.', 'error'); return; }
+      formColorsState.push({
+        id: mintLocalOptionId('clr'),
+        name: '',
+        hex: '#1A1815',
+        front_image: null,
+        back_image: null,
+        extra_images: []
+      });
+      renderAdminColors();
+      renderAdminDesigns();
+      renderAdminColorStockMatrix();
+    }
+    function moveColorOption(idx, dir) {
+      const target = idx + dir;
+      if (target < 0 || target >= formColorsState.length) return;
+      const tmp = formColorsState[idx];
+      formColorsState[idx] = formColorsState[target];
+      formColorsState[target] = tmp;
+      renderAdminColors();
+      renderAdminDesigns();
+      renderAdminColorStockMatrix();
+    }
+    function removeColorOption(idx) {
+      const removed = formColorsState.splice(idx, 1)[0];
+      if (removed) delete formColorSizeStockState[removed.id];
+      renderAdminColors();
+      renderAdminDesigns();
+      renderAdminColorStockMatrix();
+    }
+
+    function addDesignOption() {
+      if (formDesignsState.length >= 16) { showAdminToast('Maximum 16 designs per product.', 'error'); return; }
+      formDesignsState.push({
+        id: mintLocalOptionId('dsn'),
+        name: '',
+        thumbnail: null,
+        front_image: null,
+        back_image: null,
+        extra_images: [],
+        color_images: {}
+      });
+      renderAdminDesigns();
+    }
+    function moveDesignOption(idx, dir) {
+      const target = idx + dir;
+      if (target < 0 || target >= formDesignsState.length) return;
+      const tmp = formDesignsState[idx];
+      formDesignsState[idx] = formDesignsState[target];
+      formDesignsState[target] = tmp;
+      renderAdminDesigns();
+    }
+    function removeDesignOption(idx) {
+      formDesignsState.splice(idx, 1);
+      renderAdminDesigns();
+    }
+
+    function addCustomFieldOption() {
+      if (formCustomFieldsState.length >= 12) { showAdminToast('Maximum 12 custom measurement fields per product.', 'error'); return; }
+      formCustomFieldsState.push({
+        id: mintLocalOptionId('fld'),
+        label: '',
+        unit: 'in',
+        min: '',
+        max: '',
+        required: true,
+        helper: ''
+      });
+      renderAdminCustomFields();
+    }
+    function moveCustomFieldOption(idx, dir) {
+      const target = idx + dir;
+      if (target < 0 || target >= formCustomFieldsState.length) return;
+      const tmp = formCustomFieldsState[idx];
+      formCustomFieldsState[idx] = formCustomFieldsState[target];
+      formCustomFieldsState[target] = tmp;
+      renderAdminCustomFields();
+    }
+    function removeCustomFieldOption(idx) {
+      formCustomFieldsState.splice(idx, 1);
+      renderAdminCustomFields();
+    }
+
+    function getOptionTargetEntry(kind, idx, comboColorId) {
+      if (kind === 'color') return formColorsState[idx] || null;
+      if (kind === 'design') return formDesignsState[idx] || null;
+      if (kind === 'design-combo') {
+        const d = formDesignsState[idx];
+        if (!d || !comboColorId) return null;
+        if (!d.color_images) d.color_images = {};
+        if (!d.color_images[comboColorId]) {
+          d.color_images[comboColorId] = { front_image: null, back_image: null, extra_images: [] };
+        }
+        return d.color_images[comboColorId];
+      }
+      return null;
+    }
+
+    function clearOptionImage(el) {
+      const entry = getOptionTargetEntry(el.dataset.kind, Number(el.dataset.idx), el.dataset.comboColor);
+      if (!entry) return;
+      entry[el.dataset.slot] = null;
+      renderAdminColors();
+      renderAdminDesigns();
+    }
+    function removeOptionExtraImage(el) {
+      const entry = getOptionTargetEntry(el.dataset.kind, Number(el.dataset.idx), el.dataset.comboColor);
+      if (!entry || !Array.isArray(entry.extra_images)) return;
+      entry.extra_images.splice(Number(el.dataset.extraIdx), 1);
+      renderAdminColors();
+      renderAdminDesigns();
+    }
+
+    async function uploadSingleOptionFile(file) {
+      if (!file || !file.type.startsWith('image/')) throw new Error('Choose a valid image file (JPEG, PNG, GIF, or WebP).');
+      const optimized = await compressToWebP(file);
+      const fd = new FormData();
+      fd.append('image', optimized.blob, 'opt-' + Date.now() + '.webp');
+      const res = await fetch('/api/products/option-image', { method: 'POST', body: fd });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Failed to upload option image.');
+      if (data.variants) formOptionImageVariants[data.url] = data.variants;
+      return data.url;
+    }
+
+    document.getElementById('productForm').addEventListener('input', (e) => {
+      const el = e.target;
+      const field = el.dataset && el.dataset.optField;
+      if (!field) return;
+      const idx = Number(el.dataset.idx);
+      if (field === 'color-name' && formColorsState[idx]) {
+        formColorsState[idx].name = el.value;
+        renderAdminColorStockMatrix();
+      } else if (field === 'color-picker' && formColorsState[idx]) {
+        formColorsState[idx].hex = el.value.toUpperCase();
+        const card = el.closest('.opt-card');
+        const hexText = card && card.querySelector('[data-opt-field="color-hex"]');
+        if (hexText) hexText.value = formColorsState[idx].hex;
+        renderAdminColorStockMatrix();
+      } else if (field === 'color-hex' && formColorsState[idx]) {
+        formColorsState[idx].hex = el.value;
+        if (/^#[0-9A-Fa-f]{6}$/.test(el.value.trim())) {
+          const card = el.closest('.opt-card');
+          const picker = card && card.querySelector('[data-opt-field="color-picker"]');
+          if (picker) picker.value = el.value.trim();
+        }
+        renderAdminColorStockMatrix();
+      } else if (field === 'design-name' && formDesignsState[idx]) {
+        formDesignsState[idx].name = el.value;
+      } else if (field === 'cf-label' && formCustomFieldsState[idx]) {
+        formCustomFieldsState[idx].label = el.value;
+      } else if (field === 'cf-min' && formCustomFieldsState[idx]) {
+        formCustomFieldsState[idx].min = el.value;
+      } else if (field === 'cf-max' && formCustomFieldsState[idx]) {
+        formCustomFieldsState[idx].max = el.value;
+      } else if (field === 'cf-helper' && formCustomFieldsState[idx]) {
+        formCustomFieldsState[idx].helper = el.value;
+      }
+    });
+
+    document.getElementById('productForm').addEventListener('change', async (e) => {
+      const el = e.target;
+      if (el.dataset && el.dataset.optField === 'cf-unit' && formCustomFieldsState[Number(el.dataset.idx)]) {
+        formCustomFieldsState[Number(el.dataset.idx)].unit = el.value === 'cm' ? 'cm' : 'in';
+        return;
+      }
+      if (el.dataset && el.dataset.optField === 'cf-required' && formCustomFieldsState[Number(el.dataset.idx)]) {
+        formCustomFieldsState[Number(el.dataset.idx)].required = el.checked;
+        return;
+      }
+      if (el.dataset && el.dataset.optUpload) {
+        const files = Array.from(el.files || []);
+        el.value = '';
+        if (!files.length) return;
+        const kind = el.dataset.optUpload;
+        const idx = Number(el.dataset.idx);
+        const slot = el.dataset.slot;
+        const comboColor = el.dataset.comboColor;
+        const entry = getOptionTargetEntry(kind, idx, comboColor);
+        if (!entry) return;
+        optionUploadInFlight++;
+        try {
+          if (slot === 'extra_images') {
+            if (!Array.isArray(entry.extra_images)) entry.extra_images = [];
+            const remaining = Math.max(0, 4 - entry.extra_images.length);
+            for (const f of files.slice(0, remaining)) {
+              const url = await uploadSingleOptionFile(f);
+              entry.extra_images.push(url);
+            }
+          } else {
+            const url = await uploadSingleOptionFile(files[0]);
+            entry[slot] = url;
+          }
+          renderAdminColors();
+          renderAdminDesigns();
+        } catch (err) {
+          showAdminToast(err.message || 'Could not upload option image.', 'error');
+        } finally {
+          optionUploadInFlight = Math.max(0, optionUploadInFlight - 1);
+        }
+      }
     });
 
     function resetForm() {
@@ -900,6 +1418,7 @@
       // Reset sizes and stock inputs to the default single size
       setFormSizes(['L']);
       renderSizeStockInputs({}, '');
+      resetProductOptionsState();
       // Hide the "live in shop" confirmation card along with everything else
       document.getElementById('formLiveCard').classList.remove('show');
     }
@@ -1179,6 +1698,11 @@
       errorEl.style.display = 'none';
 
       if (btn.disabled) return; // Enter inside a text field can re-submit while a save is in flight
+      if (optionUploadInFlight > 0) {
+        errorEl.textContent = 'Please wait a moment for option image uploads to finish.';
+        errorEl.style.display = 'block';
+        return;
+      }
 
       const name = document.getElementById('prodName').value.trim();
       const price = document.getElementById('prodPrice').value;
@@ -1229,22 +1753,153 @@
       }
       formData.append('sizes', JSON.stringify(sizesOffered));
 
-      // Stock per size: all or nothing. Empty boxes mean "not tracked" (create)
-      // or "keep the current count" (edit).
-      const typed = readSizeStockInputs();
-      const filledSizes = sizesOffered.filter(sz => typed[sz] !== undefined && typed[sz] !== '');
-      if (filledSizes.length) {
-        const counts = {};
-        for (const sz of sizesOffered) {
-          const q = parseSizeQty(typed[sz] || '');
-          if (q === null) {
-            errorEl.textContent = typed[sz] ? `Stock for size ${sz} must be a whole number.` : `Enter a stock quantity for size ${sz}, or leave every size empty.`;
-            errorEl.style.display = 'block';
-            return;
-          }
-          counts[sz] = q;
+      // Validate & append optional Colors, Designs, and Custom Size
+      const colorsEnabled = document.getElementById('prodColorsEnabled').checked;
+      const colorsRequired = colorsEnabled && document.getElementById('prodColorsRequired').checked;
+      const colorStockEnabled = colorsEnabled && document.getElementById('prodColorStockEnabled').checked;
+      const designsEnabled = document.getElementById('prodDesignsEnabled').checked;
+      const designsRequired = designsEnabled && document.getElementById('prodDesignsRequired').checked;
+      const customSizeEnabled = document.getElementById('prodCustomSizeEnabled').checked;
+      const customStockRaw = document.getElementById('prodCustomSizeStock').value.trim();
+
+      if (colorsEnabled && !formColorsState.length) {
+        errorEl.textContent = 'Add at least one color, or uncheck "Show Colors on Storefront".';
+        errorEl.style.display = 'block';
+        return;
+      }
+      const colorNamesSeen = new Set();
+      for (let i = 0; i < formColorsState.length; i++) {
+        const c = formColorsState[i];
+        const nm = String(c.name || '').trim();
+        if (!nm) {
+          errorEl.textContent = `Enter a name for Color #${i + 1}.`;
+          errorEl.style.display = 'block';
+          return;
         }
-        formData.append('size_stock', JSON.stringify(counts));
+        if (colorNamesSeen.has(nm.toLowerCase())) {
+          errorEl.textContent = `Duplicate color name "${nm}". Each color needs a unique name.`;
+          errorEl.style.display = 'block';
+          return;
+        }
+        colorNamesSeen.add(nm.toLowerCase());
+        if (!/^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(String(c.hex || '').trim())) {
+          errorEl.textContent = `Color "${nm}" needs a valid hex code (e.g. #1A1815).`;
+          errorEl.style.display = 'block';
+          return;
+        }
+      }
+
+      if (designsEnabled && !formDesignsState.length) {
+        errorEl.textContent = 'Add at least one design, or uncheck "Show Designs on Storefront".';
+        errorEl.style.display = 'block';
+        return;
+      }
+      const designNamesSeen = new Set();
+      for (let i = 0; i < formDesignsState.length; i++) {
+        const d = formDesignsState[i];
+        const nm = String(d.name || '').trim();
+        if (!nm) {
+          errorEl.textContent = `Enter a name for Design #${i + 1}.`;
+          errorEl.style.display = 'block';
+          return;
+        }
+        if (designNamesSeen.has(nm.toLowerCase())) {
+          errorEl.textContent = `Duplicate design name "${nm}". Each design needs a unique name.`;
+          errorEl.style.display = 'block';
+          return;
+        }
+        designNamesSeen.add(nm.toLowerCase());
+      }
+
+      if (customStockRaw !== '' && !/^\d+$/.test(customStockRaw)) {
+        errorEl.textContent = 'Custom-size slot limit must be a non-negative whole number, or left empty.';
+        errorEl.style.display = 'block';
+        return;
+      }
+      const fieldLabelsSeen = new Set();
+      for (let i = 0; i < formCustomFieldsState.length; i++) {
+        const f = formCustomFieldsState[i];
+        const lbl = String(f.label || '').trim();
+        if (!lbl) {
+          errorEl.textContent = `Enter a label for Measurement Field #${i + 1} (e.g. Chest, Length).`;
+          errorEl.style.display = 'block';
+          return;
+        }
+        if (fieldLabelsSeen.has(lbl.toLowerCase())) {
+          errorEl.textContent = `Duplicate measurement field "${lbl}".`;
+          errorEl.style.display = 'block';
+          return;
+        }
+        fieldLabelsSeen.add(lbl.toLowerCase());
+        const minV = f.min !== '' ? Number(f.min) : null;
+        const maxV = f.max !== '' ? Number(f.max) : null;
+        if (minV !== null && (!Number.isFinite(minV) || minV < 0 || minV > 1000)) {
+          errorEl.textContent = `Minimum for "${lbl}" must be between 0 and 1000.`;
+          errorEl.style.display = 'block';
+          return;
+        }
+        if (maxV !== null && (!Number.isFinite(maxV) || maxV <= 0 || maxV > 1000)) {
+          errorEl.textContent = `Maximum for "${lbl}" must be between 0.1 and 1000.`;
+          errorEl.style.display = 'block';
+          return;
+        }
+        if (minV !== null && maxV !== null && minV > maxV) {
+          errorEl.textContent = `Minimum for "${lbl}" cannot exceed its maximum.`;
+          errorEl.style.display = 'block';
+          return;
+        }
+      }
+
+      formData.append('colors', JSON.stringify(formColorsState));
+      formData.append('colors_enabled', colorsEnabled ? 'true' : 'false');
+      formData.append('colors_required', colorsRequired ? 'true' : 'false');
+      formData.append('color_stock_enabled', colorStockEnabled ? 'true' : 'false');
+      formData.append('designs', JSON.stringify(formDesignsState));
+      formData.append('designs_enabled', designsEnabled ? 'true' : 'false');
+      formData.append('designs_required', designsRequired ? 'true' : 'false');
+      formData.append('custom_size_enabled', customSizeEnabled ? 'true' : 'false');
+      formData.append('custom_size_stock_qty', customStockRaw);
+      formData.append('custom_size_fields', JSON.stringify(formCustomFieldsState));
+      if (Object.keys(formOptionImageVariants).length) {
+        formData.append('option_image_variants', JSON.stringify(formOptionImageVariants));
+      }
+
+      if (colorStockEnabled) {
+        snapshotColorStockInputs();
+        const matrix = {};
+        for (const c of formColorsState) {
+          matrix[c.id] = {};
+          const bySz = formColorSizeStockState[c.id] || {};
+          for (const sz of sizesOffered) {
+            const rawQ = bySz[sz] !== undefined && bySz[sz] !== '' ? bySz[sz] : '0';
+            const q = parseSizeQty(rawQ);
+            if (q === null) {
+              errorEl.textContent = `Stock for ${c.name} (${sz}) must be a non-negative whole number.`;
+              errorEl.style.display = 'block';
+              return;
+            }
+            matrix[c.id][sz] = q;
+          }
+        }
+        formData.append('color_size_stock', JSON.stringify(matrix));
+      } else {
+        // Stock per size: all or nothing. Empty boxes mean "not tracked" (create)
+        // or "keep the current count" (edit).
+        const typed = readSizeStockInputs();
+        const filledSizes = sizesOffered.filter(sz => typed[sz] !== undefined && typed[sz] !== '');
+        if (filledSizes.length) {
+          const counts = {};
+          for (const sz of sizesOffered) {
+            const q = parseSizeQty(typed[sz] || '');
+            if (q === null) {
+              errorEl.textContent = typed[sz] ? `Stock for size ${sz} must be a whole number.` : `Enter a stock quantity for size ${sz}, or leave every size empty.`;
+              errorEl.style.display = 'block';
+              return;
+            }
+            counts[sz] = q;
+          }
+          formData.append('size_stock', JSON.stringify(counts));
+        }
       }
 
       // Picture (compressed to WebP client-side) and back image. Every blob
@@ -2025,12 +2680,27 @@
             if (step.key === 'awaiting_verification' && order.payment_method === 'cod') return '';
             return '<li class="' + (i <= currentIndex ? 'done ' : '') + (i === currentIndex ? 'current' : '') + '">' + step.label + '</li>';
           }).join('');
-      const itemRows = items.length ? items.map(it => `
+      const itemRows = items.length ? items.map(it => {
+        const metaParts = [];
+        if (it.color) metaParts.push('Color: ' + esc(it.color));
+        if (it.design) metaParts.push('Design: ' + esc(it.design));
+        if (it.custom_size) {
+          const mStr = Array.isArray(it.measurements) && it.measurements.length
+            ? ' (' + it.measurements.map(m => `${esc(m.label)}: ${esc(m.value)} ${esc(m.unit)}`).join(', ') + ')'
+            : '';
+          metaParts.push('Custom size' + mStr);
+        } else {
+          metaParts.push('Size ' + esc(it.size || '—'));
+        }
+        metaParts.push('Qty ' + esc(it.qty || 1));
+        metaParts.push(fmtRs(it.unit || 0) + ' each');
+        return `
         <div class="drawer-item">
           ${it.image ? '<img src="' + esc(it.image) + '" alt="" loading="lazy" />' : '<span class="customer-avatar" aria-hidden="true">' + esc(customerInitials(it.name)) + '</span>'}
-          <div><div class="di-name">${esc(it.name)}</div><div class="di-meta">Size ${esc(it.size || '—')} · Qty ${esc(it.qty || 1)} · ${fmtRs(it.unit || 0)} each</div></div>
+          <div><div class="di-name">${esc(it.name)}</div><div class="di-meta">${metaParts.join(' · ')}</div></div>
           <div class="di-total">${fmtRs(it.total != null ? it.total : (Number(it.unit || 0) * Number(it.qty || 1)))}</div>
-        </div>`).join('') : '<p class="drawer-note">No line items were recorded for this order.</p>';
+        </div>`;
+      }).join('') : '<p class="drawer-note">No line items were recorded for this order.</p>';
       body.innerHTML = `
         <div class="drawer-section">
           <span class="status-badge status-${esc(st)}"><span class="status-dot" aria-hidden="true"></span><span class="status-label">${ORDER_STATUS_LABELS[st] || st}</span></span>
@@ -2125,8 +2795,8 @@
     function startStockEdit(id, span) {
       const p = products.find(x => x.id === id);
       if (!p) return;
-      // Per-size stock is edited in the product form, where each size is set separately.
-      if (p.size_stock) { editProduct(id); return; }
+      // Per-size or per-color stock is edited in the product form.
+      if (p.size_stock || p.color_stock_enabled) { editProduct(id); return; }
       const current = (p.stock_qty != null && p.stock_qty !== '') ? p.stock_qty : '';
       span.outerHTML = '<div class="stock-qty-cell" data-editing="' + id + '">' +
         '<input class="stock-qty-input" type="number" min="0" step="1" value="' + current + '" data-keys="stock-edit" data-id="' + id + '" autofocus />' +
@@ -2848,6 +3518,17 @@
       'order-status': (el) => updateOrderStatus(Number(el.dataset.id), el.dataset.status),
       'review-status': (el) => setReviewStatus(Number(el.dataset.id), el.dataset.status),
       'delete-review': (el) => deleteReview(Number(el.dataset.id)),
+      'add-color-option': () => addColorOption(),
+      'move-color': (el) => moveColorOption(Number(el.dataset.idx), Number(el.dataset.dir)),
+      'remove-color': (el) => removeColorOption(Number(el.dataset.idx)),
+      'add-design-option': () => addDesignOption(),
+      'move-design': (el) => moveDesignOption(Number(el.dataset.idx), Number(el.dataset.dir)),
+      'remove-design': (el) => removeDesignOption(Number(el.dataset.idx)),
+      'add-custom-field': () => addCustomFieldOption(),
+      'move-custom-field': (el) => moveCustomFieldOption(Number(el.dataset.idx), Number(el.dataset.dir)),
+      'remove-custom-field': (el) => removeCustomFieldOption(Number(el.dataset.idx)),
+      'opt-clear-img': (el) => clearOptionImage(el),
+      'opt-remove-extra': (el) => removeOptionExtraImage(el),
     };
     // Actions that hit the network get an in-button spinner for their
     // duration; the promise the handler returns clears it.

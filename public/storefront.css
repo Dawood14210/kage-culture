@@ -1600,6 +1600,100 @@
     .size-btn:disabled { opacity: 0.4; cursor: not-allowed; text-decoration: line-through; }
     .size-btn:disabled:hover { border-color: var(--border-color); color: var(--text-muted); }
     .size-single { font-size: 0.95rem; font-weight: 700; padding: 0.5rem 0.8rem; background: rgba(0,0,0,0.03); border: 1px solid var(--border-color); display: inline-block; border-radius: 8px; }
+    .size-btn-custom { padding: 0.5rem 1rem; }
+
+    /* Optional product options: Colors, Designs, Custom Size */
+    .option-block[hidden], .custom-size-panel[hidden] { display: none; }
+    .option-head { display: flex; align-items: baseline; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.45rem; }
+    .option-selected-label { font-size: 0.78rem; font-weight: 600; color: var(--text-secondary); }
+    .color-picker { display: flex; flex-wrap: wrap; gap: 0.55rem; align-items: center; }
+    .color-swatch-btn {
+      width: 44px; height: 44px; padding: 5px;
+      border-radius: 50%;
+      background: transparent;
+      border: 2px solid var(--border-color);
+      cursor: pointer;
+      display: inline-flex; align-items: center; justify-content: center;
+      transition: transform var(--transition-fast), border-color var(--transition-fast), box-shadow var(--transition-fast);
+      position: relative;
+    }
+    .color-swatch-btn:hover { border-color: var(--text-primary); transform: scale(1.04); }
+    .color-swatch-btn[aria-pressed="true"] {
+      border-color: var(--text-primary);
+      box-shadow: 0 0 0 2px var(--bg-primary), 0 0 0 4px var(--text-primary);
+    }
+    .color-swatch-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+    .color-swatch-fill {
+      width: 100%; height: 100%;
+      border-radius: 50%;
+      border: 1px solid rgba(26,24,21,0.18);
+      display: block;
+    }
+    .design-picker { display: flex; flex-wrap: wrap; gap: 0.55rem; }
+    .design-btn {
+      min-height: 48px; padding: 0.35rem 0.65rem;
+      background: var(--bg-panel);
+      border: 1.5px solid var(--border-color);
+      border-radius: var(--radius-sm);
+      color: var(--text-secondary);
+      font-family: var(--font-body);
+      font-size: 0.78rem; font-weight: 600;
+      cursor: pointer;
+      display: inline-flex; align-items: center; gap: 0.5rem;
+      transition: border-color var(--transition-fast), background-color var(--transition-fast), color var(--transition-fast);
+    }
+    .design-btn:hover { border-color: var(--text-primary); color: var(--text-primary); }
+    .design-btn[aria-pressed="true"] {
+      border-color: var(--text-primary);
+      background: var(--bg-card-hover);
+      color: var(--text-primary);
+      box-shadow: inset 0 0 0 1px var(--text-primary);
+    }
+    .design-btn img {
+      width: 36px; height: 36px; object-fit: cover;
+      border-radius: 5px; border: 1px solid var(--border-color);
+      flex-shrink: 0;
+    }
+    .custom-size-panel {
+      margin-top: 0.75rem;
+      padding: 0.9rem;
+      background: var(--bg-panel);
+      border: 1px solid var(--border-color);
+      border-radius: var(--radius-sm);
+    }
+    .custom-size-intro {
+      font-size: 0.78rem;
+      color: var(--text-secondary);
+      margin-bottom: 0.7rem;
+      line-height: 1.45;
+    }
+    .custom-size-fields {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+      gap: 0.75rem;
+    }
+    .custom-field-wrap { display: flex; flex-direction: column; gap: 0.25rem; }
+    .custom-field-label {
+      font-size: 0.75rem; font-weight: 600;
+      color: var(--text-primary);
+    }
+    .custom-field-unit { font-weight: 500; color: var(--text-muted); }
+    .custom-field-input-row { display: flex; align-items: center; gap: 0.4rem; }
+    .custom-field-input-row input {
+      width: 100%; min-height: 42px;
+      padding: 0.45rem 0.65rem;
+      background: var(--bg-primary);
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      color: var(--text-primary);
+      font-family: var(--font-body);
+      font-size: 0.85rem;
+    }
+    .custom-field-input-row input[aria-invalid="true"] { border-color: var(--text-danger); }
+    .custom-field-helper { font-size: 0.7rem; color: var(--text-muted); line-height: 1.35; }
+    .custom-field-err { font-size: 0.72rem; color: var(--text-danger); line-height: 1.35; }
+    .custom-field-err[hidden] { display: none; }
+    .conf-item-sub { display: block; font-size: 0.76rem; color: var(--text-muted); margin-top: 0.15rem; }
 
     .qty-btn {
       width: 44px; height: 44px;

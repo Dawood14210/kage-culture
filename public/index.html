@@ -538,10 +538,31 @@
           <div class="detail-rating" id="detailRating"></div>
           <div class="detail-urgency" id="detailUrgency"></div>
           <p class="detail-desc" id="detailDesc"></p>
+          <div id="detailColorBlock" class="option-block" hidden>
+            <div class="option-head">
+              <span class="field-label-caps">Color</span>
+              <span class="option-selected-label" id="detailColorLabel"></span>
+            </div>
+            <div id="detailColorPicker" class="color-picker" role="group" aria-label="Choose color"></div>
+            <div id="detailColorError" class="field-error" role="alert" hidden></div>
+          </div>
+          <div id="detailDesignBlock" class="option-block" hidden>
+            <div class="option-head">
+              <span class="field-label-caps">Design</span>
+              <span class="option-selected-label" id="detailDesignLabel"></span>
+            </div>
+            <div id="detailDesignPicker" class="design-picker" role="group" aria-label="Choose design"></div>
+            <div id="detailDesignError" class="field-error" role="alert" hidden></div>
+          </div>
           <div id="detailSizeBlock">
             <label class="field-label-caps">Size</label>
             <div id="detailSizePicker" class="size-picker" role="group" aria-label="Choose size"></div>
             <div id="detailSizeNote" class="field-hint"></div>
+            <div id="detailCustomSizePanel" class="custom-size-panel" hidden>
+              <p class="custom-size-intro">Enter your garment measurements below (no extra charge — made to order).</p>
+              <div id="detailCustomFields" class="custom-size-fields"></div>
+            </div>
+            <div id="detailCustomSizeError" class="field-error" role="alert" hidden></div>
           </div>
           <div>
             <label class="field-label-caps">Quantity</label>

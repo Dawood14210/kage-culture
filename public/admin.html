@@ -440,6 +440,86 @@
                 </div>
               </div>
             </div>
+
+            <!-- Optional product options: Colors, Designs, Custom Size -->
+            <div class="full-width opt-admin-section" id="adminColorsSection">
+              <div class="opt-admin-header">
+                <div>
+                  <h4 class="opt-admin-title">Colors <span class="opt-badge-optional">Optional</span></h4>
+                  <p class="field-note">Show round color swatches on the product page. Each color can optionally use its own photos.</p>
+                </div>
+                <label class="opt-toggle-label">
+                  <input type="checkbox" id="prodColorsEnabled" />
+                  <span>Show Colors on Storefront</span>
+                </label>
+              </div>
+              <div id="adminColorsBody" class="opt-admin-body" hidden>
+                <div class="opt-flags-row">
+                  <label class="opt-check-label">
+                    <input type="checkbox" id="prodColorsRequired" />
+                    <span>Require customer to pick a color</span>
+                  </label>
+                  <label class="opt-check-label">
+                    <input type="checkbox" id="prodColorStockEnabled" />
+                    <span>Track stock per (color, size)</span>
+                  </label>
+                </div>
+                <div id="adminColorsList" class="opt-card-list"></div>
+                <button type="button" class="btn-secondary btn-sm" data-action="add-color-option">+ Add Color</button>
+                <div id="adminColorStockBlock" class="opt-subpanel" hidden>
+                  <label class="opt-subpanel-title">Stock per Color &amp; Size (units)</label>
+                  <div id="adminColorStockGrid" class="color-stock-matrix"></div>
+                  <p class="field-note">Overrides standard Stock per Size while enabled.</p>
+                </div>
+              </div>
+            </div>
+
+            <div class="full-width opt-admin-section" id="adminDesignsSection">
+              <div class="opt-admin-header">
+                <div>
+                  <h4 class="opt-admin-title">Designs <span class="opt-badge-optional">Optional</span></h4>
+                  <p class="field-note">Let customers switch artwork/print designs on the same product, each with its own gallery.</p>
+                </div>
+                <label class="opt-toggle-label">
+                  <input type="checkbox" id="prodDesignsEnabled" />
+                  <span>Show Designs on Storefront</span>
+                </label>
+              </div>
+              <div id="adminDesignsBody" class="opt-admin-body" hidden>
+                <div class="opt-flags-row">
+                  <label class="opt-check-label">
+                    <input type="checkbox" id="prodDesignsRequired" />
+                    <span>Require customer to pick a design</span>
+                  </label>
+                </div>
+                <div id="adminDesignsList" class="opt-card-list"></div>
+                <button type="button" class="btn-secondary btn-sm" data-action="add-design-option">+ Add Design</button>
+                <p class="field-note">Image priority when both a color and design are selected: Design+Color override (if added) → Design photos → Color photos → Base product photos.</p>
+              </div>
+            </div>
+
+            <div class="full-width opt-admin-section" id="adminCustomSizeSection">
+              <div class="opt-admin-header">
+                <div>
+                  <h4 class="opt-admin-title">Custom Size <span class="opt-badge-optional">Optional</span></h4>
+                  <p class="field-note">Adds a "Custom size" button next to standard sizes (made to order at the same product price).</p>
+                </div>
+                <label class="opt-toggle-label">
+                  <input type="checkbox" id="prodCustomSizeEnabled" />
+                  <span>Enable Custom Size</span>
+                </label>
+              </div>
+              <div id="adminCustomSizeBody" class="opt-admin-body" hidden>
+                <div class="opt-custom-stock-row">
+                  <label for="prodCustomSizeStock">Custom-size slot limit (optional)</label>
+                  <input type="number" id="prodCustomSizeStock" min="0" step="1" inputmode="numeric" placeholder="Leave empty for unlimited made-to-order" />
+                  <small class="hint">Custom-sized orders never deduct from S/M/L/XL/XXL inventory.</small>
+                </div>
+                <label class="opt-subpanel-title">Measurement Fields</label>
+                <div id="adminCustomFieldsList" class="opt-card-list"></div>
+                <button type="button" class="btn-secondary btn-sm" data-action="add-custom-field">+ Add Measurement Field</button>
+              </div>
+            </div>
           </div>
 
           <div class="form-actions">

@@ -25,6 +25,7 @@
 // ================================================================
 const config = require('../config');
 const sizeStock = require('./sizes');
+const productOptions = require('./productOptions');
 const { sanitizeVariantMapForPublic } = require('./imageVariants');
 
 // Every products-table column a public response is allowed to carry.
@@ -34,7 +35,21 @@ const PUBLIC_PRODUCT_COLUMNS = [
   'id', 'name', 'category', 'fit', 'price', 'sale_price', 'description',
   'fabric_care', 'fit_guide',
   'sizes', 'front_image', 'back_image', 'extra_images', 'in_stock',
-  'stock_qty', 'created_at', 'image_variants'
+  'stock_qty', 'created_at', 'image_variants',
+  'colors_json', 'colors_enabled', 'colors_required', 'color_stock_enabled',
+  'designs_json', 'designs_enabled', 'designs_required',
+  'custom_size_enabled', 'custom_size_stock_qty', 'custom_size_fields_json'
+];
+// Public response keys derived from the columns above (keeps the allow-list
+// assertion in tests/e2e.test.js clean and explicit).
+const PUBLIC_PRODUCT_DERIVED_KEYS = [
+  'id', 'name', 'category', 'fit', 'price', 'sale_price', 'description',
+  'fabric_care', 'fit_guide',
+  'sizes', 'front_image', 'back_image', 'extra_images', 'in_stock',
+  'stock_qty', 'created_at', 'image_variants',
+  'colors', 'colors_enabled', 'colors_required', 'color_stock_enabled', 'color_size_stock',
+  'designs', 'designs_enabled', 'designs_required',
+  'custom_size_enabled', 'custom_size_stock_qty', 'custom_size_fields'
 ];
 // Admin responses add the internal columns the panel needs (edit form +
 // P&L unit cost, sale flag, audit timestamp).
@@ -60,6 +75,7 @@ function aggregateFields(extras) {
   const avatar = extras || {};
   return {
     size_stock: avatar.size_stock !== undefined ? avatar.size_stock : null,
+    color_size_stock: avatar.color_size_stock !== undefined ? avatar.color_size_stock : null,
     sold_count: Number(avatar.sold_count) || 0,
     order_count: Number(avatar.order_count) || 0,
     avg_rating: avatar.avg_rating != null ? avatar.avg_rating : null,
@@ -73,6 +89,15 @@ function aggregateFields(extras) {
 function shapePublicProduct(row, extras) {
   if (!row) return row;
   const stock = numericOrNull(row.stock_qty);
+  const colors = productOptions.parseColorsColumn(row.colors_json);
+  const designs = productOptions.parseDesignsColumn(row.designs_json);
+  const customSizeFields = productOptions.parseCustomSizeFieldsColumn(row.custom_size_fields_json);
+  const colorsEnabled = Boolean(Number(row.colors_enabled)) && colors.length > 0;
+  const designsEnabled = Boolean(Number(row.designs_enabled)) && designs.length > 0;
+  const customSizeEnabled = Boolean(Number(row.custom_size_enabled));
+  const customSizeStock = numericOrNull(row.custom_size_stock_qty);
+  const customAvailable = customSizeEnabled && (customSizeStock == null || customSizeStock > 0);
+  const baseStockAvailable = stock == null || stock > 0 || customAvailable;
   return {
     id: row.id,
     name: row.name,
@@ -89,7 +114,17 @@ function shapePublicProduct(row, extras) {
     extra_images: jsonArray(row.extra_images),
     // F7: {original url: {400,800,1200}} map (sanitised; {} when none).
     image_variants: sanitizeVariantMapForPublic(row.image_variants),
-    in_stock: Boolean(row.in_stock) && (stock == null || stock > 0),
+    colors: colorsEnabled ? colors : [],
+    colors_enabled: colorsEnabled,
+    colors_required: colorsEnabled && Boolean(Number(row.colors_required)),
+    color_stock_enabled: colorsEnabled && Boolean(Number(row.color_stock_enabled)),
+    designs: designsEnabled ? designs : [],
+    designs_enabled: designsEnabled,
+    designs_required: designsEnabled && Boolean(Number(row.designs_required)),
+    custom_size_enabled: customSizeEnabled,
+    custom_size_stock_qty: customSizeEnabled ? customSizeStock : null,
+    custom_size_fields: customSizeEnabled ? customSizeFields : [],
+    in_stock: Boolean(row.in_stock) && baseStockAvailable,
     stock_qty: stock,
     created_at: row.created_at,
     ...aggregateFields(extras)
@@ -97,11 +132,25 @@ function shapePublicProduct(row, extras) {
 }
 
 // Admin payload: the public fields plus the internal ones (unit_cost for the
-// edit form and the P&L). Admin-only routes must gate this with requireAuth.
+// edit form and the P&L), plus stored colors/designs/custom_size_fields even
+// when toggled hidden on the storefront so the admin can unhide/edit them.
 function shapeAdminProduct(row, extras) {
   if (!row) return row;
+  const colors = productOptions.parseColorsColumn(row.colors_json);
+  const designs = productOptions.parseDesignsColumn(row.designs_json);
+  const customSizeFields = productOptions.parseCustomSizeFieldsColumn(row.custom_size_fields_json);
   return {
     ...shapePublicProduct(row, extras),
+    colors,
+    colors_enabled: Boolean(Number(row.colors_enabled)),
+    colors_required: Boolean(Number(row.colors_required)),
+    color_stock_enabled: Boolean(Number(row.color_stock_enabled)),
+    designs,
+    designs_enabled: Boolean(Number(row.designs_enabled)),
+    designs_required: Boolean(Number(row.designs_required)),
+    custom_size_enabled: Boolean(Number(row.custom_size_enabled)),
+    custom_size_stock_qty: numericOrNull(row.custom_size_stock_qty),
+    custom_size_fields: customSizeFields,
     on_sale: Boolean(row.on_sale),
     unit_cost: numericOrNull(row.unit_cost),
     updated_at: row.updated_at
@@ -251,6 +300,7 @@ function soldCountsStrategy() { return productAggregateCache.strategy; }
 
 module.exports = {
   PUBLIC_PRODUCT_COLUMNS,
+  PUBLIC_PRODUCT_DERIVED_KEYS,
   ADMIN_ONLY_PRODUCT_COLUMNS,
   PUBLIC_PRODUCT_SELECT,
   ADMIN_PRODUCT_SELECT,

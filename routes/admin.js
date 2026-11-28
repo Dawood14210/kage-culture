@@ -15,6 +15,7 @@ const categoryCards = require('../utils/categoryCards');
 const categoryCardImage = require('../utils/categoryCardImage');
 const productShape = require('../utils/productShape');
 const sizeStock = require('../utils/sizes');
+const productOptions = require('../utils/productOptions');
 
 // SECURITY: without fileFilter, /api/upload accepted ANY file (e.g. .html/.js
 // payloads served from /uploads). Allow raster types only; SVG can execute
@@ -69,8 +70,10 @@ module.exports = function createAdminRoutes(db) {
       const sold = await productShape.getSoldCounts(db);
       const revAgg = await productShape.loadReviewAggregates(db);
       const sizeStockById = await sizeStock.loadAllSizeStock(db);
+      const colorSizeStockById = await productOptions.loadAllColorSizeStock(db);
       res.json(products.map(p => productShape.shapeAdminProduct(p, {
         size_stock: sizeStockById.get(Number(p.id)) || null,
+        color_size_stock: colorSizeStockById.get(Number(p.id)) || null,
         sold_count: sold.get(Number(p.id)) || 0,
         order_count: sold.get(Number(p.id)) || 0, // unchanged: mirrors sold_count
         ...productShape.ratingFields(revAgg.get(Number(p.id)))
@@ -89,6 +92,7 @@ module.exports = function createAdminRoutes(db) {
       const revAgg = await productShape.loadReviewAggregates(db);
       res.json(productShape.shapeAdminProduct(p, {
         size_stock: await sizeStock.loadSizeStock(db, p.id),
+        color_size_stock: await productOptions.loadColorSizeStock(db, p.id),
         sold_count: sold.get(Number(p.id)) || 0,
         order_count: sold.get(Number(p.id)) || 0, // unchanged: mirrors sold_count
         ...productShape.ratingFields(revAgg.get(Number(p.id)))

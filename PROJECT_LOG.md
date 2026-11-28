@@ -2191,3 +2191,37 @@ list using cache busting rather than reusing mutation responses. Updated the
 old no-footer-collection-links contract to allow the stock-aware Pants link.
 `npm test` passes all five files: 129/129 API checks, shared rate-limit,
 storefront regressions, upgrade migrations, and 30/30 frontend scenarios.
+
+---
+
+## 2026-11-28 — Optional Product Options: Colors, Designs & Custom Size
+
+Implemented optional, admin-configurable **Colors**, **Designs**, and **Custom
+Size** measurement fields across the full stack without breaking existing
+products, standard S–XXL sizes, per-size inventory, or security/CSP/a11y
+contracts:
+
+1. **Schema & Dual-Backend Migrations (`database.js`, `config.js`, `utils/productOptions.js`):**
+   Added 10 option columns on `products` and the `product_color_size_stock`
+   table across `turso`, `sqljs`, and `mem` adapters, with upgrade-migration
+   coverage (`tests/upgrade-migration.test.js`).
+2. **Admin & Public Catalog APIs (`routes/products.js`, `routes/admin.js`, `utils/productShape.js`, `utils/publicCatalog.js`):**
+   Added `POST /api/products/option-image` for WebP-variant option uploads,
+   strict URL/hex/schema validation, orphan image cleanup on product edits and
+   deletes, and 4-tier gallery image resolution (`color+design` → `design` →
+   `color` → base product).
+3. **Checkout, Inventory Pools, Email & CSV (`routes/orders.js`, `utils/orderStock.js`, `utils/email.js`, `utils/ordersCsv.js`):**
+   Enforced server-side color/design/custom-measurement validation, guarded
+   atomic stock decrements and cancellation restocks across `colorSize`,
+   `customSize`, `perSize`, and `shared` pools, public order item sanitization,
+   confirmation email option summaries, and a 17th `Items` column in CSV export.
+4. **Storefront & Admin Panel (`public/index.html`, `public/storefront.css`, `public/storefront.js`, `public/admin.html`, `public/admin.css`, `public/admin.js`):**
+   Built accessible swatch/design/custom-size pickers, dynamic gallery switching,
+   pool-aware cart quantity caps, admin option editors (including per-(color,
+   size) stock matrix and per-color design image overrides), and order drawer
+   fulfillment details.
+5. **Tests (`tests/product-options.test.js` + full `npm test`):**
+   Added unit, HTTP E2E, security/sanitization, stock rollback, CSV, and real
+   headless Chromium desktop (1440×900) + mobile (375×812) browser tests; full
+   `npm test` suite passes cleanly.
+

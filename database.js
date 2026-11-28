@@ -34,7 +34,7 @@ const SQLJS_FILE_LOCK = SQLJS_FILE ? `${SQLJS_FILE}.rate-limit.lock` : null;
 // Pure-JS in-memory store (no WASM required)
 // Used when sql.js fails (e.g. WASM not found on Vercel).
 // ----------------------------------------------------------------
-let memStore = { admin: [], products: [], orders: [], newsletter_subscribers: [], customers: [], coming_soon_signups: [], app_settings: [], rate_limits: [] };
+let memStore = { admin: [], products: [], product_size_stock: [], product_color_size_stock: [], orders: [], newsletter_subscribers: [], customers: [], coming_soon_signups: [], app_settings: [], rate_limits: [] };
 let memAutoId = { admin: 0, products: 0, orders: 0, newsletter_subscribers: 0, coming_soon_signups: 0 };
 
 function memPrepare(sql) {
@@ -103,16 +103,21 @@ function memPrepare(sql) {
       }
       if (/^\s*UPDATE\s+/i.test(upper)) {
         const table = extractUpdateTable(trimmed);
-        const setPairs = extractSetPairs(trimmed);
+        const setDescriptors = extractSetDescriptors(trimmed);
+        const setArgCount = setDescriptors.filter(d => d.hasPlaceholder).length;
         const whereClause = extractWhereClause(trimmed);
-        const whereArgs = extractWhereArgs(trimmed, args, setPairs.length);
+        const whereArgs = extractWhereArgs(trimmed, args, setArgCount);
         const rows = memStore[table] || [];
         let updated = 0;
         rows.forEach(row => {
           if (matchWhere(row, whereClause, whereArgs)) {
-            setPairs.forEach((pair, i) => {
-              const valIdx = i;
-              row[pair] = args[valIdx] !== undefined ? args[valIdx] : row[pair];
+            let argIdx = 0;
+            setDescriptors.forEach(desc => {
+              const incoming = desc.hasPlaceholder ? args[argIdx++] : desc.literal;
+              if (incoming === undefined) return;
+              if (desc.arithmeticOp === '+') row[desc.col] = (Number(row[desc.col]) || 0) + Number(incoming);
+              else if (desc.arithmeticOp === '-') row[desc.col] = (Number(row[desc.col]) || 0) - Number(incoming);
+              else row[desc.col] = incoming;
             });
             updated++;
           }
@@ -188,11 +193,22 @@ function extractUpdateTable(sql) {
   return m ? m[1].toLowerCase() : '';
 }
 
-// Extract SET pairs
-function extractSetPairs(sql) {
+// Extract SET descriptors (handles `col = ?`, `col = col +/- ?`, and numeric literals)
+function extractSetDescriptors(sql) {
   const m = sql.match(/SET\s+(.+?)(?:\s+WHERE|$)/i);
   if (!m) return [];
-  return m[1].split(',').map(p => p.split('=')[0].trim());
+  return m[1].split(',').map(part => {
+    const eqIdx = part.indexOf('=');
+    const col = part.slice(0, eqIdx).trim().toLowerCase();
+    const rhs = part.slice(eqIdx + 1).trim();
+    const arith = rhs.match(/^(\w+)\s*([+-])\s*\?$/);
+    if (arith && arith[1].toLowerCase() === col) {
+      return { col, hasPlaceholder: true, arithmeticOp: arith[2] };
+    }
+    if (rhs.includes('?')) return { col, hasPlaceholder: true, arithmeticOp: null };
+    const num = Number(rhs);
+    return { col, hasPlaceholder: false, arithmeticOp: null, literal: Number.isFinite(num) ? num : rhs.replace(/^['"]|['"]$/g, '') };
+  });
 }
 
 // Extract WHERE clause
@@ -537,6 +553,17 @@ async function createSchema(exec) {
       collections TEXT DEFAULT '[]',
       unit_cost REAL,
       stock_qty INTEGER,
+      image_variants TEXT DEFAULT '{}',
+      colors_json TEXT DEFAULT '[]',
+      colors_enabled INTEGER NOT NULL DEFAULT 0,
+      colors_required INTEGER NOT NULL DEFAULT 0,
+      color_stock_enabled INTEGER NOT NULL DEFAULT 0,
+      designs_json TEXT DEFAULT '[]',
+      designs_enabled INTEGER NOT NULL DEFAULT 0,
+      designs_required INTEGER NOT NULL DEFAULT 0,
+      custom_size_enabled INTEGER NOT NULL DEFAULT 0,
+      custom_size_stock_qty INTEGER DEFAULT NULL,
+      custom_size_fields_json TEXT DEFAULT '[]',
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
     )
@@ -549,6 +576,18 @@ async function createSchema(exec) {
       size TEXT NOT NULL,
       stock_qty INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (product_id, size)
+    )
+  `);
+  // Optional per-(color, size) stock when color_stock_enabled = 1.
+  // Keeping this separate from product_size_stock leaves standard per-size
+  // inventory completely unchanged for every product that does not enable it.
+  await exec(`
+    CREATE TABLE IF NOT EXISTS product_color_size_stock (
+      product_id INTEGER NOT NULL,
+      color_id TEXT NOT NULL,
+      size TEXT NOT NULL,
+      stock_qty INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (product_id, color_id, size)
     )
   `);
   await exec(`
@@ -698,7 +737,18 @@ const ADDITIVE_COLUMN_MIGRATIONS = [
   ['newsletter_subscribers', 'unsubscribed', 'INTEGER NOT NULL DEFAULT 0'],
   ['newsletter_subscribers', 'unsubscribe_token', 'TEXT'],
   // products: F7 WebP variant map {url: {400: u, 800: u, 1200: u}}.
-  ['products', 'image_variants', "TEXT DEFAULT '{}'"]
+  ['products', 'image_variants', "TEXT DEFAULT '{}'"],
+  // products: optional Colors, Designs, and Custom Size configuration.
+  ['products', 'colors_json', "TEXT DEFAULT '[]'"],
+  ['products', 'colors_enabled', 'INTEGER NOT NULL DEFAULT 0'],
+  ['products', 'colors_required', 'INTEGER NOT NULL DEFAULT 0'],
+  ['products', 'color_stock_enabled', 'INTEGER NOT NULL DEFAULT 0'],
+  ['products', 'designs_json', "TEXT DEFAULT '[]'"],
+  ['products', 'designs_enabled', 'INTEGER NOT NULL DEFAULT 0'],
+  ['products', 'designs_required', 'INTEGER NOT NULL DEFAULT 0'],
+  ['products', 'custom_size_enabled', 'INTEGER NOT NULL DEFAULT 0'],
+  ['products', 'custom_size_stock_qty', 'INTEGER DEFAULT NULL'],
+  ['products', 'custom_size_fields_json', "TEXT DEFAULT '[]'"]
 ];
 
 function isDuplicateColumnError(error) {

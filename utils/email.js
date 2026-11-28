@@ -258,12 +258,27 @@ async function sendOrderConfirmation(order) {
   // Every interpolated value is escaped: names, sizes, addresses and payment
   // references all come from the checkout form.
   const cell = (extra = '') => `padding:12px 14px;border-bottom:1px solid ${EMAIL_BORDER};font-size:15px;line-height:1.5;color:${EMAIL_INK};${extra}`;
-  const itemsList = (order.items || []).map(i => `<tr>` +
-    `<td style="${cell('text-align:left;font-weight:600;')}">${escapeHtml(i.name)}</td>` +
-    `<td style="${cell('text-align:left;')}">${escapeHtml(i.size)}</td>` +
-    `<td style="${cell('text-align:center;')}">${escapeHtml(i.qty)}</td>` +
-    `<td style="${cell('text-align:right;white-space:nowrap;')}">Rs. ${escapeHtml(i.total)}</td>` +
-    `</tr>`).join('');
+  const itemsList = (order.items || []).map(i => {
+    const optBits = [];
+    if (i.color) optBits.push(`Color: ${escapeHtml(i.color)}`);
+    if (i.design) optBits.push(`Design: ${escapeHtml(i.design)}`);
+    const optHtml = optBits.length
+      ? `<div style="font-size:13px;font-weight:400;color:${EMAIL_MUTED};margin-top:3px;">${optBits.join(' · ')}</div>`
+      : '';
+    let sizeHtml = escapeHtml(i.size || '');
+    if (i.custom_size) {
+      const mText = Array.isArray(i.measurements) && i.measurements.length
+        ? i.measurements.map(m => `${escapeHtml(m.label)}: ${escapeHtml(m.value)} ${escapeHtml(m.unit)}`).join(', ')
+        : '';
+      sizeHtml = `Custom${mText ? `<div style="font-size:12px;color:${EMAIL_MUTED};margin-top:2px;">${mText}</div>` : ''}`;
+    }
+    return `<tr>` +
+      `<td style="${cell('text-align:left;font-weight:600;')}">${escapeHtml(i.name)}${optHtml}</td>` +
+      `<td style="${cell('text-align:left;')}">${sizeHtml}</td>` +
+      `<td style="${cell('text-align:center;')}">${escapeHtml(i.qty)}</td>` +
+      `<td style="${cell('text-align:right;white-space:nowrap;')}">Rs. ${escapeHtml(i.total)}</td>` +
+      `</tr>`;
+  }).join('');
   const headCell = (align) => `padding:10px 14px;background:${EMAIL_PANEL};border-bottom:1px solid ${EMAIL_BORDER};font-size:12px;line-height:1.4;font-weight:700;letter-spacing:0.1em;text-transform:uppercase;color:${EMAIL_MUTED};text-align:${align};`;
   const payLabel = order.payment_method === 'bank' ? 'Bank Transfer' : order.payment_method === 'jazzcash' ? 'JazzCash' : 'Cash on Delivery';
   const payRef = order.payment_ref

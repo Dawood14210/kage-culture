@@ -12,6 +12,7 @@ const { orderIpFloorLimiter, orderIdentityLimiter, trackingIpFloorLimiter, track
 const bcrypt = require('bcryptjs');
 const { sendOrderConfirmation, sendStatusUpdate } = require('../utils/email');
 const sizeStock = require('../utils/sizes');
+const productOptions = require('../utils/productOptions');
 const productShape = require('../utils/productShape');
 const { adjustLineStock, findStockShortages, shortageMessage } = require('../utils/orderStock');
 const { ordersToCsv } = require('../utils/ordersCsv');
@@ -47,6 +48,23 @@ module.exports = function createOrderRoutes(db) {
   const router = express.Router();
   const normPhone = (s) => String(s || '').replace(/\D/g, '').slice(-10);
 
+  function sanitizePublicOrderItems(items) {
+    return (Array.isArray(items) ? items : []).map(it => {
+      const out = {
+        id: it.id, name: it.name, size: it.size, qty: it.qty,
+        unit: it.unit, total: it.total, image: it.image
+      };
+      if (it.color) out.color = it.color;
+      if (it.color_hex) out.color_hex = it.color_hex;
+      if (it.design) out.design = it.design;
+      if (it.custom_size) {
+        out.custom_size = true;
+        out.measurements = Array.isArray(it.measurements) ? it.measurements : [];
+      }
+      return out;
+    });
+  }
+
   // POST place order (public)
   router.post('/api/orders', orderIpFloorLimiter, orderIdentityLimiter, requireCsrf, async (req, res) => {
     try {
@@ -77,22 +95,176 @@ module.exports = function createOrderRoutes(db) {
       if ((method === 'jazzcash' || method === 'bank') && !payment_ref) return res.status(400).json({ error: 'Payment reference number is required for JazzCash/Bank Transfer.' });
 
       const lineItems = []; const skipped = []; let subtotal = 0;
+      const poolDemands = new Map();
       for (const it of items) {
-        const id = parseInt(it.id, 10); const qty = Math.min(99, Math.max(1, parseInt(it.qty, 10) || 1)); const size = String(it.size || '').slice(0, 10);
+        if (!it || typeof it !== 'object') return res.status(400).json({ error: 'Invalid cart item.' });
+        const id = parseInt(it.id, 10);
+        const qty = Math.min(99, Math.max(1, parseInt(it.qty, 10) || 1));
         const p = await db.prepare('SELECT * FROM products WHERE id = ?').get(id);
         if (!p || !p.in_stock) { skipped.push(it); continue; }
-        if (!sizeStock.parseSizeColumn(p.sizes).includes(size)) return res.status(400).json({ error: `Size "${size}" is not offered for "${p.name}". Please review your cart.` });
-        // Per-size products check the requested size's own count; legacy products use the shared pool.
-        const perSize = await sizeStock.loadSizeStock(db, p.id);
-        const stock = perSize ? (perSize[size] || 0) : ((p.stock_qty != null && p.stock_qty !== '') ? Number(p.stock_qty) : null);
-        if (stock != null && qty > stock) {
-          if (perSize && stock === 0) return res.status(400).json({ error: `"${p.name}" is sold out in size ${size}. Please review your cart.` });
-          return res.status(400).json({ error: `Only ${stock} ${stock === 1 ? 'unit' : 'units'} of "${p.name}"${perSize ? ` in size ${size}` : ''} left in stock. Please reduce the quantity.` });
+
+        // 1. Validate Color option
+        const colors = productOptions.parseColorsColumn(p.colors_json);
+        const colorsEnabled = Boolean(Number(p.colors_enabled)) && colors.length > 0;
+        const colorsRequired = colorsEnabled && Boolean(Number(p.colors_required));
+        const colorStockEnabled = colorsEnabled && Boolean(Number(p.color_stock_enabled));
+        let chosenColor = null;
+        const rawColor = it.color_id !== undefined && it.color_id !== null && it.color_id !== ''
+          ? it.color_id
+          : it.color;
+        if (rawColor !== undefined && rawColor !== null && String(rawColor).trim() !== '') {
+          if (hasControlChars(String(rawColor)) || String(rawColor).length > config.MAX_OPTION_NAME_LENGTH + 8) {
+            return res.status(400).json({ error: 'Invalid color selection.' });
+          }
+          if (!colorsEnabled) {
+            return res.status(400).json({ error: `"${p.name}" does not offer color options. Please review your cart.` });
+          }
+          const needle = String(rawColor).trim().toLowerCase();
+          chosenColor = colors.find(c => c.id.toLowerCase() === needle || c.name.toLowerCase() === needle);
+          if (!chosenColor) {
+            return res.status(400).json({ error: `Color "${String(rawColor).trim().slice(0, 40)}" is not available for "${p.name}". Please review your cart.` });
+          }
+        } else if (colorsRequired || colorStockEnabled) {
+          return res.status(400).json({ error: `Please select a color for "${p.name}".` });
         }
-        const unit = (p.sale_price && p.sale_price < p.price) ? p.sale_price : p.price; const lineTotal = unit * qty;
+
+        // 2. Validate Design option
+        const designs = productOptions.parseDesignsColumn(p.designs_json);
+        const designsEnabled = Boolean(Number(p.designs_enabled)) && designs.length > 0;
+        const designsRequired = designsEnabled && Boolean(Number(p.designs_required));
+        let chosenDesign = null;
+        const rawDesign = it.design_id !== undefined && it.design_id !== null && it.design_id !== ''
+          ? it.design_id
+          : it.design;
+        if (rawDesign !== undefined && rawDesign !== null && String(rawDesign).trim() !== '') {
+          if (hasControlChars(String(rawDesign)) || String(rawDesign).length > config.MAX_OPTION_NAME_LENGTH + 8) {
+            return res.status(400).json({ error: 'Invalid design selection.' });
+          }
+          if (!designsEnabled) {
+            return res.status(400).json({ error: `"${p.name}" does not offer design options. Please review your cart.` });
+          }
+          const needle = String(rawDesign).trim().toLowerCase();
+          chosenDesign = designs.find(d => d.id.toLowerCase() === needle || d.name.toLowerCase() === needle);
+          if (!chosenDesign) {
+            return res.status(400).json({ error: `Design "${String(rawDesign).trim().slice(0, 40)}" is not available for "${p.name}". Please review your cart.` });
+          }
+        } else if (designsRequired) {
+          return res.status(400).json({ error: `Please select a design for "${p.name}".` });
+        }
+
+        // 3. Validate Size vs Custom Size + Measurements
+        const rawSizeStr = String(it.size || '').trim();
+        if (hasControlChars(rawSizeStr)) return res.status(400).json({ error: 'Invalid size selection.' });
+        const wantsCustomSize = Boolean(it.custom_size) || rawSizeStr.toLowerCase() === config.CUSTOM_SIZE_TOKEN.toLowerCase();
+        const customSizeEnabled = Boolean(Number(p.custom_size_enabled));
+        let size = '';
+        let customMeasurements = null;
+        let stock = null;
+        let stockMode = 'none'; // 'none' | 'shared' | 'perSize' | 'colorSize' | 'customSize'
+
+        if (wantsCustomSize) {
+          if (!customSizeEnabled) {
+            return res.status(400).json({ error: `Custom size is not available for "${p.name}". Please choose a standard size.` });
+          }
+          const customFields = productOptions.parseCustomSizeFieldsColumn(p.custom_size_fields_json);
+          const mCheck = productOptions.validateCustomMeasurements(it.measurements, customFields);
+          if (mCheck.error) {
+            return res.status(400).json({ error: `${p.name}: ${mCheck.error}` });
+          }
+          size = config.CUSTOM_SIZE_TOKEN;
+          customMeasurements = mCheck.value;
+          if (p.custom_size_stock_qty != null && p.custom_size_stock_qty !== '') {
+            stock = Number(p.custom_size_stock_qty);
+            stockMode = 'customSize';
+            const poolKey = `custom:${p.id}`;
+            const demanded = (poolDemands.get(poolKey) || 0) + qty;
+            poolDemands.set(poolKey, demanded);
+            if (demanded > stock) {
+              if (stock <= 0) return res.status(400).json({ error: `Custom sizing for "${p.name}" is currently sold out.` });
+              return res.status(400).json({ error: `Only ${stock} custom-sized ${stock === 1 ? 'unit' : 'units'} of "${p.name}" left in stock. Please reduce the quantity.` });
+            }
+          }
+        } else {
+          size = rawSizeStr.slice(0, 10);
+          if (!sizeStock.parseSizeColumn(p.sizes).includes(size)) {
+            return res.status(400).json({ error: `Size "${size}" is not offered for "${p.name}". Please review your cart.` });
+          }
+          if (colorStockEnabled && chosenColor) {
+            const colorStock = await productOptions.loadColorSizeStock(db, p.id);
+            stock = (colorStock && colorStock[chosenColor.id] && colorStock[chosenColor.id][size] != null)
+              ? Number(colorStock[chosenColor.id][size])
+              : 0;
+            stockMode = 'colorSize';
+            const poolKey = `colorSize:${p.id}:${chosenColor.id}:${size}`;
+            const demanded = (poolDemands.get(poolKey) || 0) + qty;
+            poolDemands.set(poolKey, demanded);
+            if (demanded > stock) {
+              if (stock <= 0) return res.status(400).json({ error: `"${p.name}" (${chosenColor.name}) is sold out in size ${size}. Please review your cart.` });
+              return res.status(400).json({ error: `Only ${stock} ${stock === 1 ? 'unit' : 'units'} of "${p.name}" (${chosenColor.name}, size ${size}) left in stock.` });
+            }
+          } else {
+            const perSize = await sizeStock.loadSizeStock(db, p.id);
+            if (perSize) {
+              stock = perSize[size] || 0;
+              stockMode = 'perSize';
+              const poolKey = `perSize:${p.id}:${size}`;
+              const demanded = (poolDemands.get(poolKey) || 0) + qty;
+              poolDemands.set(poolKey, demanded);
+              if (demanded > stock) {
+                if (stock <= 0) return res.status(400).json({ error: `"${p.name}" is sold out in size ${size}. Please review your cart.` });
+                return res.status(400).json({ error: `Only ${stock} ${stock === 1 ? 'unit' : 'units'} of "${p.name}" in size ${size} left in stock. Please reduce the quantity.` });
+              }
+            } else if (p.stock_qty != null && p.stock_qty !== '') {
+              stock = Number(p.stock_qty);
+              stockMode = 'shared';
+              const poolKey = `shared:${p.id}`;
+              const demanded = (poolDemands.get(poolKey) || 0) + qty;
+              poolDemands.set(poolKey, demanded);
+              if (demanded > stock) {
+                return res.status(400).json({ error: `Only ${stock} ${stock === 1 ? 'unit' : 'units'} of "${p.name}" left in stock. Please reduce the quantity.` });
+              }
+            }
+          }
+        }
+
+        // Price always comes from the database; custom size carries no extra charge.
+        const unit = (p.sale_price && p.sale_price < p.price) ? p.sale_price : p.price;
+        const lineTotal = unit * qty;
         const unitCost = (p.unit_cost && p.unit_cost > 0) ? p.unit_cost : Math.round(unit * 0.55);
         subtotal += lineTotal;
-        lineItems.push({ id: p.id, name: p.name, size, qty, unit: Math.round(unit), total: Math.round(lineTotal), cost: Math.round(unitCost) * qty, image: p.front_image || null, stock, perSize: !!perSize });
+        const resolvedImgs = productOptions.resolveOptionImages(
+          p,
+          chosenColor ? chosenColor.id : null,
+          chosenDesign ? chosenDesign.id : null
+        );
+        const lineImage = resolvedImgs[0] || p.front_image || null;
+        const itemRecord = {
+          id: p.id,
+          name: p.name,
+          size,
+          qty,
+          unit: Math.round(unit),
+          total: Math.round(lineTotal),
+          cost: Math.round(unitCost) * qty,
+          image: lineImage,
+          stock,
+          perSize: stockMode === 'perSize',
+          stockMode
+        };
+        if (chosenColor) {
+          itemRecord.color_id = chosenColor.id;
+          itemRecord.color = chosenColor.name;
+          itemRecord.color_hex = chosenColor.hex;
+        }
+        if (chosenDesign) {
+          itemRecord.design_id = chosenDesign.id;
+          itemRecord.design = chosenDesign.name;
+        }
+        if (wantsCustomSize) {
+          itemRecord.custom_size = true;
+          itemRecord.measurements = customMeasurements || [];
+        }
+        lineItems.push(itemRecord);
       }
       if (skipped.length > 0) return res.status(400).json({ error: 'Some items in your cart are unavailable or out of stock. Please review your cart.' });
       if (lineItems.length === 0) return res.status(400).json({ error: 'Your cart is empty.' });
@@ -125,7 +297,12 @@ module.exports = function createOrderRoutes(db) {
       const applied = [];
       const restoreApplied = async () => {
         for (const a of applied.reverse()) {
-          if (a.perSize) {
+          if (a.stockMode === 'colorSize') {
+            await db.prepare('UPDATE product_color_size_stock SET stock_qty = stock_qty + ? WHERE product_id = ? AND color_id = ? AND size = ?').run(a.qty, a.id, a.color_id, a.size);
+            await productOptions.syncProductColorStock(db, a.id);
+          } else if (a.stockMode === 'customSize') {
+            await db.prepare('UPDATE products SET custom_size_stock_qty = custom_size_stock_qty + ?, in_stock = 1 WHERE id = ?').run(a.qty, a.id);
+          } else if (a.perSize || a.stockMode === 'perSize') {
             await db.prepare('UPDATE product_size_stock SET stock_qty = stock_qty + ? WHERE product_id = ? AND size = ?').run(a.qty, a.id, a.size);
             await sizeStock.syncProductStock(db, a.id);
           } else {
@@ -134,23 +311,45 @@ module.exports = function createOrderRoutes(db) {
         }
       };
       for (const it of lineItems) {
-        if (it.stock == null) continue;
+        if (it.stock == null || it.stockMode === 'none') continue;
         let changed;
-        if (it.perSize) {
+        if (it.stockMode === 'colorSize') {
+          const upd = await db.prepare('UPDATE product_color_size_stock SET stock_qty = stock_qty - ? WHERE product_id = ? AND color_id = ? AND size = ? AND stock_qty >= ?').run(it.qty, it.id, it.color_id, it.size, it.qty);
+          changed = upd && upd.changes != null ? Number(upd.changes) : 1;
+          if (changed) {
+            applied.push({ id: it.id, color_id: it.color_id, size: it.size, qty: it.qty, stockMode: 'colorSize' });
+            await productOptions.syncProductColorStock(db, it.id);
+          }
+        } else if (it.stockMode === 'customSize') {
+          const upd = await db.prepare('UPDATE products SET custom_size_stock_qty = custom_size_stock_qty - ? WHERE id = ? AND custom_size_stock_qty >= ?').run(it.qty, it.id, it.qty);
+          changed = upd && upd.changes != null ? Number(upd.changes) : 1;
+          if (changed) {
+            applied.push({ id: it.id, qty: it.qty, stockMode: 'customSize' });
+            const pRow = await db.prepare('SELECT stock_qty, custom_size_stock_qty FROM products WHERE id = ?').get(it.id);
+            if (pRow && pRow.stock_qty != null && Number(pRow.stock_qty) <= 0 && Number(pRow.custom_size_stock_qty) <= 0) {
+              await db.prepare('UPDATE products SET in_stock = ? WHERE id = ?').run(0, it.id);
+            }
+          }
+        } else if (it.perSize || it.stockMode === 'perSize') {
           // Guarded per-size decrement: the WHERE clause rejects the sale if that size ran out meanwhile.
           const upd = await db.prepare('UPDATE product_size_stock SET stock_qty = stock_qty - ? WHERE product_id = ? AND size = ? AND stock_qty >= ?').run(it.qty, it.id, it.size, it.qty);
           changed = upd && upd.changes != null ? Number(upd.changes) : 1;
-          if (changed) { applied.push({ id: it.id, size: it.size, qty: it.qty, perSize: true }); await sizeStock.syncProductStock(db, it.id); }
+          if (changed) { applied.push({ id: it.id, size: it.size, qty: it.qty, perSize: true, stockMode: 'perSize' }); await sizeStock.syncProductStock(db, it.id); }
         } else {
           const upd = await db.prepare('UPDATE products SET stock_qty = stock_qty - ? WHERE id = ? AND stock_qty >= ?').run(it.qty, it.id, it.qty);
           changed = upd && upd.changes != null ? Number(upd.changes) : 1;
-          if (changed) { applied.push({ id: it.id, qty: it.qty, perSize: false }); await db.prepare('UPDATE products SET in_stock = ? WHERE id = ? AND stock_qty <= 0').run(0, it.id); }
+          if (changed) {
+            applied.push({ id: it.id, qty: it.qty, perSize: false, stockMode: 'shared' });
+            const pRow = await db.prepare('SELECT stock_qty, custom_size_enabled, custom_size_stock_qty FROM products WHERE id = ?').get(it.id);
+            const customAvail = pRow && Boolean(Number(pRow.custom_size_enabled)) && (pRow.custom_size_stock_qty == null || Number(pRow.custom_size_stock_qty) > 0);
+            if (!customAvail) await db.prepare('UPDATE products SET in_stock = ? WHERE id = ? AND stock_qty <= 0').run(0, it.id);
+          }
         }
         if (!changed) {
           // Roll back the just-inserted order and any earlier decrements so no phantom order remains.
           try { await restoreApplied(); } catch (_) {}
           try { await db.prepare('DELETE FROM orders WHERE id = ?').run(result.lastInsertRowid); } catch (_) {}
-          return res.status(400).json({ error: `Sorry — "${it.name}"${it.perSize ? ` (size ${it.size})` : ''} just sold out or has fewer units left than requested. Please review your cart.` });
+          return res.status(400).json({ error: `Sorry — "${it.name}"${it.size ? ` (${it.size})` : ''} just sold out or has fewer units left than requested. Please review your cart.` });
         }
       }
 
@@ -162,7 +361,7 @@ module.exports = function createOrderRoutes(db) {
       const clanEligible = totalShirts >= config.CLAN_THRESHOLD;
       const alreadyMember = !!(await db.prepare('SELECT id FROM newsletter_subscribers WHERE LOWER(TRIM(email)) = ?').get(String(email).trim().toLowerCase()));
 
-      const payload = { order_number: order.order_number, customer_name: order.customer_name, email: order.email, phone: order.phone, address: order.address, city: order.city, notes: order.notes, payment_method: order.payment_method, payment_ref: order.payment_ref, subtotal: order.subtotal, shipping: order.shipping, shipping_pending: !!order.shipping_pending, total: order.total, items: order.items, status: order.status, created_at: order.created_at, total_shirts: totalShirts, clan_eligible: clanEligible, clan_member: alreadyMember };
+      const payload = { order_number: order.order_number, customer_name: order.customer_name, email: order.email, phone: order.phone, address: order.address, city: order.city, notes: order.notes, payment_method: order.payment_method, payment_ref: order.payment_ref, subtotal: order.subtotal, shipping: order.shipping, shipping_pending: !!order.shipping_pending, total: order.total, items: sanitizePublicOrderItems(order.items), status: order.status, created_at: order.created_at, total_shirts: totalShirts, clan_eligible: clanEligible, clan_member: alreadyMember };
 
       // Await the confirmation email BEFORE responding — on Vercel the lambda
       // can freeze right after res.json(), killing fire-and-forget promises.
@@ -183,7 +382,7 @@ module.exports = function createOrderRoutes(db) {
       if (!number || !phone) return res.status(400).json({ error: 'Order number and phone are required.' });
       const order = await db.prepare('SELECT * FROM orders WHERE order_number = ?').get(String(number).trim().toUpperCase());
       if (!order || normPhone(order.phone) !== normPhone(phone)) return res.status(404).json({ error: "We couldn't find an order with that number and phone." });
-      const { email, address, notes, items_json, ...safe } = order; safe.items = JSON.parse(order.items_json || '[]'); safe.shipping_pending = !!safe.shipping_pending; res.json(safe);
+      const { email, address, notes, items_json, ...safe } = order; safe.items = sanitizePublicOrderItems(JSON.parse(order.items_json || '[]')); safe.shipping_pending = !!safe.shipping_pending; res.json(safe);
     } catch (err) { console.error('order track failed:', err.message); res.status(500).json({ error: 'Something went wrong. Please try again.' }); }
   });
 
@@ -196,7 +395,7 @@ module.exports = function createOrderRoutes(db) {
       if (!phone) return res.status(401).json({ error: 'Phone verification required. Use POST /api/orders/track with { number, phone } instead.' });
       const order = await db.prepare('SELECT * FROM orders WHERE order_number = ?').get(String(req.params.orderNumber).trim().toUpperCase());
       if (!order || normPhone(order.phone) !== normPhone(phone)) return res.status(404).json({ error: "We couldn't find an order with that number and phone." });
-      const { email, address, notes, items_json, ...safe } = order; safe.items = JSON.parse(order.items_json || '[]'); safe.shipping_pending = !!safe.shipping_pending; res.json(safe);
+      const { email, address, notes, items_json, ...safe } = order; safe.items = sanitizePublicOrderItems(JSON.parse(order.items_json || '[]')); safe.shipping_pending = !!safe.shipping_pending; res.json(safe);
     } catch (err) { console.error('order lookup failed:', err.message); res.status(500).json({ error: 'Something went wrong. Please try again.' }); }
   });
 
@@ -400,10 +599,20 @@ module.exports = function createOrderRoutes(db) {
       payment_ref: o.payment_ref || null,
       payment_verified: Number(o.payment_verified) === 1,
       cod_confirmed: Number(o.cod_confirmed) === 1,
-      items: (Array.isArray(items) ? items : []).map((it) => ({
-        id: it.id, name: it.name, size: it.size, qty: it.qty,
-        unit: it.unit, total: it.total, image: it.image
-      })),
+      items: (Array.isArray(items) ? items : []).map((it) => {
+        const safeItem = {
+          id: it.id, name: it.name, size: it.size, qty: it.qty,
+          unit: it.unit, total: it.total, image: it.image
+        };
+        if (it.color) safeItem.color = it.color;
+        if (it.color_hex) safeItem.color_hex = it.color_hex;
+        if (it.design) safeItem.design = it.design;
+        if (it.custom_size) {
+          safeItem.custom_size = true;
+          safeItem.measurements = Array.isArray(it.measurements) ? it.measurements : [];
+        }
+        return safeItem;
+      }),
       subtotal: o.subtotal,
       shipping: o.shipping,
       shipping_pending: !!o.shipping_pending,

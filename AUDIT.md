@@ -2637,3 +2637,63 @@ click/Tab ring checks green. Logs: `/tmp/kage-tests-all-final.log`,
 - Verified: frontend assertion on the logo element, its `alt`, the dark twin and
   the dark-mode swap rule; full `npm test` green (176/176 E2E, 87 frontend,
   a11y light/dark unchanged).
+
+### ✅ Optional Product Options: Colors, Designs & Custom Size — 2026-11-28
+
+Added three optional, admin-editable product options across the database, API,
+storefront, admin panel, checkout/stock engine, order confirmation emails, and
+CSV exports while keeping all existing products, S–XXL sizes, and per-size
+inventory completely unchanged when options are disabled.
+
+- **Database & Migrations (`database.js`, `utils/productOptions.js`, `utils/sizes.js`):**
+  - Added idempotent `ALTER TABLE products` migrations across `turso`, `sqljs`,
+    and `mem` backends for `colors_json`, `colors_enabled`, `colors_required`,
+    `color_stock_enabled`, `designs_json`, `designs_enabled`, `designs_required`,
+    `custom_size_enabled`, `custom_size_stock_qty`, and `custom_size_fields_json`.
+  - Added `product_color_size_stock (product_id, color_id, size, stock_qty)` for
+    optional per-(color, size) inventory matrices.
+  - Upgraded `memPrepare` `UPDATE` support to handle parameterized `SET`
+    arithmetic (`stock_qty = stock_qty - ?`) and multi-column `WHERE` guards so
+    the in-memory adapter matches SQLite/Turso atomic stock semantics.
+- **Catalog, Upload & Security Allow-Lists (`utils/productShape.js`, `utils/publicCatalog.js`, `routes/products.js`, `routes/admin.js`):**
+  - Extended `PUBLIC_PRODUCT_COLUMNS` / `PUBLIC_PRODUCT_DERIVED_KEYS` while
+    preserving strict column allow-listing (`unit_cost` remains admin-only).
+  - Added `POST /api/products/option-image` (`requireCsrf` + `requireAuth` +
+    raster-only multer filter + 400/800/1200 WebP variant generation).
+  - Sanitized option image URLs to same-origin `/uploads/…`, `/images/…`, or
+    configured Vercel Blob URLs; pruned orphaned option images and WebP variants
+    on product update/delete.
+  - Implemented deterministic 4-tier gallery image resolution:
+    `(color + design)` override → `design` media → `color` media → product base media.
+- **Orders, Atomic Stock, Emails & CSV (`routes/orders.js`, `utils/orderStock.js`, `utils/email.js`, `utils/ordersCsv.js`):**
+  - Validated required/optional color & design IDs and custom measurement schemas
+    (required fields, numeric bounds, min/max, up to 2 decimals, unit `in`/`cm`)
+    strictly against server-stored definitions; prices stay unchanged (`unit_price`
+    never altered by client payloads).
+  - Atomic guarded `UPDATE … WHERE stock_qty >= ?` decrements and automatic
+    rollback across all 4 stock modes (`colorSize`, `customSize`, `perSize`,
+    `shared`), plus symmetric restoration/re-decrement on order cancel/reopen.
+  - Stripped internal `cost`, `stock`, `perSize`, and `stockMode` from public
+    order creation, tracking, and customer history responses while exposing
+    `color`, `color_hex`, `design`, `custom_size`, and `measurements`.
+  - Added option/measurement details to order confirmation emails and appended a
+    17th `Items` column to `ordersToCsv`.
+- **Storefront & Admin UI (`public/index.html`, `public/storefront.css`, `public/storefront.js`, `public/admin.html`, `public/admin.css`, `public/admin.js`):**
+  - Storefront product detail renders accessible (`aria-pressed`) color swatches,
+    design chips with thumbnails, live gallery swapping, per-(color, size)
+    sold-out states, and a `Custom size` button with inline measurement inputs
+    and validation; cart lines separate distinct option/measurement combinations
+    while sharing underlying stock pool caps.
+  - Admin product form adds collapsible optional sections for Colors (with
+    per-(color, size) stock matrix), Designs (with optional per-color image
+    overrides), and Custom Size measurement fields, plus full fulfillment display
+    in the Admin Order Drawer.
+  - All new CSS uses theme tokens with ≥ 4.5:1 text contrast, font-sizes ≥ 10px,
+    and `:focus-visible` outlines under the locked CSP (zero inline handlers).
+- **Verification:** `npm test` passes end-to-end including new
+  `tests/product-options.test.js` (unit, API, CSRF/auth, stock rollback, CSV,
+  and real headless Chromium desktop 1440px + mobile 375px checks),
+  `tests/upgrade-migration.test.js` (17 checks on both `sqljs` and `turso`),
+  `tests/e2e.test.js`, `tests/frontend.test.js` (87 scenarios), and
+  `tests/a11y.test.js` (storefront + admin light/dark contrast & focus rings).
+
