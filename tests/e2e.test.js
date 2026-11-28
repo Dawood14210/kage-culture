@@ -843,6 +843,27 @@ async function main() {
     assert.ok(r.json && r.json.admin && r.json.admin.email === 'root@kage.test');
   });
 
+  await check('kage.culture01@gmail.com admin account exists alongside the original admin', async () => {
+    const accounts = await request(PORT, 'GET', '/api/admin/accounts', { headers: { Cookie: adminCookie } });
+    assert.strictEqual(accounts.status, 200, JSON.stringify(accounts.json));
+    const emails = (accounts.json.admins || []).map((a) => a.email);
+    assert.ok(emails.includes('root@kage.test'), 'original admin is preserved');
+    assert.ok(emails.includes('kage.culture01@gmail.com'), 'kage.culture01@gmail.com is added');
+    assert.ok(accounts.json.admins.every((a) => !('password_hash' in a)), 'password hashes are never exposed');
+
+    const extraLogin = await request(PORT, 'POST', '/api/admin/login', {
+      body: { email: 'kage.culture01@gmail.com', password: 'supersecret-admin-1' }
+    });
+    assert.strictEqual(extraLogin.status, 200, JSON.stringify(extraLogin.json));
+    assert.strictEqual(extraLogin.json.admin.email, 'kage.culture01@gmail.com');
+
+    // Original admin still logs in independently
+    const origLogin = await request(PORT, 'POST', '/api/admin/login', {
+      body: { email: 'root@kage.test', password: 'supersecret-admin-1' }
+    });
+    assert.strictEqual(origLogin.status, 200, JSON.stringify(origLogin.json));
+  });
+
   await check('forged inline adminId payload → 401', async () => {
     const forged = Buffer.from(JSON.stringify({ adminId: 1 })).toString('base64');
     const r = await request(PORT, 'GET', '/api/admin/me', { headers: { Cookie: `kage.session=${forged}.x` } });

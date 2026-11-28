@@ -109,6 +109,13 @@ module.exports = function createAuthRoutes(db, SESSION_SECRET = getSessionSecret
       const result = await db.prepare('INSERT INTO admin (email, password_hash) VALUES (?, ?) ON CONFLICT (email) DO NOTHING').run(email, hash);
       const changes = result && result.changes != null ? Number(result.changes) : (result && result.lastInsertRowid != null ? 1 : 0);
       if (!changes) return res.status(400).json({ error: 'Admin account already exists.' });
+      if (String(email).trim().toLowerCase() !== 'kage.culture01@gmail.com') {
+        const extraExists = await db.prepare('SELECT id FROM admin WHERE LOWER(TRIM(email)) = ?').get('kage.culture01@gmail.com');
+        if (!extraExists) {
+          await db.prepare('INSERT INTO admin (email, password_hash) VALUES (?, ?)').run('kage.culture01@gmail.com', hash);
+        }
+      }
+      await db.save();
       res.json({ success: true, message: 'Admin account created. You can now log in.' });
     } catch (err) { console.error('admin/setup failed:', err.message); res.status(500).json({ error: 'Something went wrong. Please try again.' }); }
   });
@@ -183,17 +190,33 @@ module.exports = function createAuthRoutes(db, SESSION_SECRET = getSessionSecret
     } catch (err) { console.error('admin/change-password failed:', err.message); res.status(500).json({ error: 'Something went wrong. Please try again.' }); }
   });
 
+  // --- Admin list accounts (never exposes password hashes) ---
+  router.get('/api/admin/accounts', requireAuth, async (req, res) => {
+    try {
+      const admins = await db.prepare('SELECT id, email, created_at FROM admin ORDER BY id ASC').all();
+      res.json({ admins: Array.isArray(admins) ? admins : [] });
+    } catch (err) {
+      console.error('admin/accounts failed:', err.message);
+      res.status(500).json({ error: 'Something went wrong loading admin accounts.' });
+    }
+  });
+
   // --- Admin create new admin ---
   router.post('/api/admin/create', requireCsrf, requireAuth, async (req, res) => {
     try {
       const { email, password } = req.body;
-      if (!email || !password) return res.status(400).json({ error: 'Email and password are required.' });
+      if (typeof email !== 'string' || typeof password !== 'string' || !email.trim() || !password) {
+        return res.status(400).json({ error: 'Email and password are required.' });
+      }
+      const cleanEmail = email.trim().toLowerCase();
+      if (!isValidEmail(cleanEmail)) return res.status(400).json({ error: 'Please enter a valid email address.' });
       if (password.length < config.MIN_ADMIN_PASSWORD_LENGTH) return res.status(400).json({ error: `Password must be at least ${config.MIN_ADMIN_PASSWORD_LENGTH} characters.` });
-      const existing = await db.prepare('SELECT id FROM admin WHERE email = ?').get(email);
+      const existing = await db.prepare('SELECT id FROM admin WHERE LOWER(TRIM(email)) = ?').get(cleanEmail);
       if (existing) return res.status(400).json({ error: 'An admin with that email already exists.' });
       const hash = await bcrypt.hash(password, 12);
-      await db.prepare('INSERT INTO admin (email, password_hash) VALUES (?, ?)').run(email, hash);
-      res.json({ success: true, message: 'Admin account created.' });
+      await db.prepare('INSERT INTO admin (email, password_hash) VALUES (?, ?)').run(cleanEmail, hash);
+      await db.save();
+      res.json({ success: true, message: 'Admin account created.', admin: { email: cleanEmail } });
     } catch (err) { console.error('admin/create failed:', err.message); res.status(500).json({ error: 'Something went wrong. Please try again.' }); }
   });
 

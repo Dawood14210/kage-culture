@@ -771,14 +771,14 @@ async function ready(win) {
     assert.ok(contactCards.every(card => card.querySelector('.contact-card-icon svg[viewBox="0 0 24 24"] path, .contact-card-icon svg[viewBox="0 0 24 24"] circle, .contact-card-icon svg[viewBox="0 0 24 24"] rect')), 'each card has an inline vector icon');
     assert.ok(contactCards.every(card => card.querySelector('.contact-card-icon').getAttribute('aria-hidden') === 'true'), 'contact icons are decorative to screen readers');
     assert.doesNotMatch(contactCards.map(card => card.innerHTML).join(''), /💬|📦|📸/, 'contact emoji icons are removed');
-    const instagramUrl = 'https://instagram.com/kage_culture';
+    const instagramUrl = 'https://www.instagram.com/kage__culture?cnvx=MTYxaWpyNWJjY2l0dw==';
     const instagramCard = contactCards[2];
     assert.equal(instagramCard.getAttribute('href'), instagramUrl, 'Instagram card links to the footer URL');
-    assert.match(instagramCard.textContent, /@kage_culture/, 'contact handle matches the Instagram URL');
+    assert.match(instagramCard.textContent, /@kage__culture/, 'contact handle matches the Instagram URL');
     assert.equal(d.querySelector('.footer-instagram-handle'), null, 'footer handle text below social icons is removed');
     assert.equal(d.querySelector('.footer-social .social-instagram').getAttribute('href'), instagramUrl);
-    assert.match(storeHtml, /"sameAs":\s*\[\s*"https:\/\/instagram\.com\/kage_culture"/, 'structured data also uses the footer Instagram URL');
-    assert.doesNotMatch(storeHtml, /instagram\.com\/kageculture/, 'the stale unseparated Instagram handle is removed');
+    assert.match(storeHtml, /"sameAs":\s*\[\s*"https:\/\/www\.instagram\.com\/kage__culture\?cnvx=MTYxaWpyNWJjY2l0dw=="/, 'structured data also uses the footer Instagram URL');
+    assert.doesNotMatch(storeHtml, /instagram\.com\/kageculture|instagram\.com\/kage_culture/, 'stale Instagram URLs are removed');
     const orderSupport = contactCards[1];
     const trackLink = orderSupport.querySelector('.contact-card-primary');
     assert.equal(trackLink.getAttribute('href'), '/tracking', 'Order Support main link goes to Track Order');
@@ -2624,6 +2624,8 @@ async function ready(win) {
       sw.fetch = async (url, options = {}) => {
         const u = String(url);
         calls.push({ u, body: JSON.parse(options.body || '{}') });
+        if (u.includes('/api/admin/accounts')) return { ok: true, json: async () => ({ admins: [{ id: 1, email: 'root@kage.test', created_at: '2026-10-10' }, { id: 2, email: 'kage.culture01@gmail.com', created_at: '2026-11-28' }] }) };
+        if (u === '/api/admin/create') return { ok: true, json: async () => ({ success: true, admin: { email: 'third@kage.test' } }) };
         if (u.includes('/api/admin/orders/count')) return { ok: true, json: async () => ({ count: 2 }) };
         if (u === '/api/orders/all') return { ok: true, json: async () => ({ cleared: 2, restoredOrders: 1, restoredLines: 2, backups: { csv: 'orders.csv', json: 'orders.json' } }) };
         return { ok: true, json: async () => ({}) };
@@ -2634,6 +2636,19 @@ async function ready(win) {
       settingsNav.click();
       assert.equal(sd.getElementById('tab-settings').classList.contains('active'), true);
       assert.equal(sd.getElementById('sectionTitle').textContent, 'Settings');
+      await new Promise(r => setTimeout(r, 40));
+      assert.match(sd.getElementById('adminAccountsList').textContent, /root@kage\.test/);
+      assert.match(sd.getElementById('adminAccountsList').textContent, /kage\.culture01@gmail\.com/);
+      sd.getElementById('newAdminEmail').value = 'Third@Kage.Test';
+      sd.getElementById('newAdminPassword').value = 'short';
+      sd.getElementById('createAdminForm').dispatchEvent(new sw.Event('submit', { bubbles: true, cancelable: true }));
+      assert.match(sd.getElementById('createAdminError').textContent, /14 characters/);
+      sd.getElementById('newAdminPassword').value = 'another-strong-admin-1';
+      sd.getElementById('createAdminForm').dispatchEvent(new sw.Event('submit', { bubbles: true, cancelable: true }));
+      await new Promise(r => setTimeout(r, 60));
+      const createCall = calls.find(c => c.u === '/api/admin/create');
+      assert.ok(createCall, 'Settings form posts to /api/admin/create');
+      assert.deepEqual(createCall.body, { email: 'third@kage.test', password: 'another-strong-admin-1' });
       const opener = sd.querySelector('[data-action="open-clear-orders"]');
       opener.focus();
       opener.click();
