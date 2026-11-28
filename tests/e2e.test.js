@@ -3356,9 +3356,10 @@ async function main() {
 
     const rows = parseCsv(res.text);
     const header = rows[0];
-    assert.strictEqual(header.length, 16, `unexpected header: ${header.join('|')}`);
+    assert.strictEqual(header.length, 17, `unexpected header: ${header.join('|')}`);
     assert.deepStrictEqual(header.slice(0, 3), ['Order Number', 'Customer Name', 'Email']);
     assert.strictEqual(header[15], 'Notes');
+    assert.strictEqual(header[16], 'Items');
     rows.forEach((r, i) => assert.strictEqual(r.length, header.length, `row ${i} has ${r.length} columns, expected ${header.length}`));
 
     const byNumber = new Map(rows.slice(1).map(r => [r[0], r]));
@@ -3495,7 +3496,7 @@ async function main() {
     const r = await request(PORT, 'GET', '/api/products');
     assert.strictEqual(r.status, 200, JSON.stringify(r.json));
     assert.ok(r.json.length > 0, 'catalog must not be empty');
-    const expected = [...productShape.PUBLIC_PRODUCT_COLUMNS, 'size_stock', 'sold_count', 'order_count', 'avg_rating', 'review_count'].sort();
+    const expected = [...productShape.PUBLIC_PRODUCT_DERIVED_KEYS, 'size_stock', 'sold_count', 'order_count', 'avg_rating', 'review_count'].sort();
     for (const p of r.json) {
       assert.deepStrictEqual(Object.keys(p).sort(), expected, `unexpected field set on public product ${p.id}`);
       for (const leaked of ['unit_cost', 'updated_at']) assert.ok(!(leaked in p), `${leaked} must never be public`);

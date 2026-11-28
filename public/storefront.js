@@ -61,10 +61,22 @@ earlyFetch('/api/reviews/featured');
 
     let cart = [];
     let shopStateReady = false;
+    const CUSTOM_SIZE_TOKEN = 'Custom';
     function persistShopState() {
       if (!shopStateReady) return;
       try {
-        localStorage.setItem('kageCart', JSON.stringify(cart.map(i => ({ id: i.id, size: i.size, qty: i.qty }))));
+        localStorage.setItem('kageCart', JSON.stringify(cart.map(i => ({
+          id: i.id,
+          size: i.size,
+          qty: i.qty,
+          color_id: i.color_id || null,
+          color: i.color || null,
+          color_hex: i.color_hex || null,
+          design_id: i.design_id || null,
+          design: i.design || null,
+          custom_size: !!i.custom_size,
+          measurements: Array.isArray(i.measurements) ? i.measurements : null
+        }))));
         localStorage.setItem('kageWishlist', JSON.stringify([...wishlist]));
       } catch (e) { /* private mode / storage disabled */ }
     }
@@ -74,10 +86,28 @@ earlyFetch('/api/reviews/featured');
         cart = Array.isArray(saved) ? saved.slice(0, 50).map(i => {
           const p = allProducts.find(x => x.id === Number(i.id));
           if (!p) return null;
-          // Keep unavailable lines visible so a stock change is not a silent removal.
           const requested = Math.max(0, Math.floor(Number(i.qty) || 0));
-          const qty = sizeAvailable(p, i.size) ? Math.min(maxQtyFor(p, i.size), requested) : requested;
-          return qty ? { ...p, size: i.size, qty } : null;
+          const isCustom = Boolean(i.custom_size) || String(i.size || '') === CUSTOM_SIZE_TOKEN;
+          const colorId = i.color_id || null;
+          const designId = i.design_id || null;
+          const avail = sizeAvailable(p, isCustom ? CUSTOM_SIZE_TOKEN : i.size, colorId);
+          const cap = maxQtyFor(p, isCustom ? CUSTOM_SIZE_TOKEN : i.size, colorId);
+          const qty = avail ? Math.min(cap, requested) : requested;
+          if (!qty) return null;
+          const resolvedImgs = resolveGalleryImages(p, colorId, designId);
+          return {
+            ...p,
+            images: resolvedImgs.length ? resolvedImgs : p.images,
+            size: isCustom ? CUSTOM_SIZE_TOKEN : i.size,
+            qty,
+            color_id: colorId,
+            color: i.color || null,
+            color_hex: i.color_hex || null,
+            design_id: designId,
+            design: i.design || null,
+            custom_size: isCustom,
+            measurements: isCustom && Array.isArray(i.measurements) ? i.measurements : null
+          };
         }).filter(Boolean) : [];
         const ids = JSON.parse(localStorage.getItem('kageWishlist') || '[]');
         wishlist.clear();
@@ -95,6 +125,10 @@ earlyFetch('/api/reviews/featured');
     let currentProduct = null;
     let detailQty = 1;
     let detailSize = 'L';
+    let detailColorId = null;
+    let detailDesignId = null;
+    let detailCustomDraft = {};
+    let detailActiveImages = [];
     let detailAngle = 0;
     let currentCollectionFilter = 'all';
     // Server-side pagination state (F21). The grid reveals GRID_PAGE more
@@ -320,27 +354,124 @@ earlyFetch('/api/reviews/featured');
     }
 
     // Real low-stock flag — only rendered when stock_qty is a real number at or below 5.
-    function isAvailable(p) { return p.in_stock !== false && (p.stock_qty == null || Number(p.stock_qty) > 0); }
+    function customSizeStockAvailable(p) {
+      return !!(p && p.custom_size_enabled && p.in_stock !== false && (p.custom_size_stock_qty == null || Number(p.custom_size_stock_qty) > 0));
+    }
+    function isAvailable(p) {
+      return p.in_stock !== false && (p.stock_qty == null || Number(p.stock_qty) > 0 || customSizeStockAvailable(p));
+    }
 
-    // ---------- Per-size stock ----------
-    // p.size_stock is {size: units} for products tracked per size, or null
-    // when the product uses one shared stock count (p.stock_qty).
-    function sizeQty(p, size) {
+    // ---------- Per-size / per-(color, size) / custom-size stock ----------
+    function sizeQty(p, size, colorId) {
+      if (size === CUSTOM_SIZE_TOKEN) {
+        return (p.custom_size_stock_qty != null && p.custom_size_stock_qty !== '') ? (Number(p.custom_size_stock_qty) || 0) : null;
+      }
+      if (p.color_stock_enabled && p.color_size_stock) {
+        const cid = colorId || (p.colors && p.colors[0] ? p.colors[0].id : null);
+        if (!cid || !p.color_size_stock[cid]) return 0;
+        return Object.prototype.hasOwnProperty.call(p.color_size_stock[cid], size) ? (Number(p.color_size_stock[cid][size]) || 0) : 0;
+      }
       return (p.size_stock && Object.prototype.hasOwnProperty.call(p.size_stock, size)) ? (Number(p.size_stock[size]) || 0) : null;
     }
-    function sizeAvailable(p, size) {
+    function sizeAvailable(p, size, colorId) {
       if (!isAvailable(p)) return false;
+      if (size === CUSTOM_SIZE_TOKEN) return customSizeStockAvailable(p);
+      if (p.color_stock_enabled && p.color_size_stock) {
+        if (!colorId) {
+          return (p.colors || []).some(c => p.color_size_stock[c.id] && (Number(p.color_size_stock[c.id][size]) || 0) > 0);
+        }
+        return (sizeQty(p, size, colorId) || 0) > 0;
+      }
       if (p.size_stock) return (sizeQty(p, size) || 0) > 0;
-      return true;
+      return p.stock_qty == null || Number(p.stock_qty) > 0;
     }
-    function maxQtyFor(p, size) {
-      const q = p.size_stock ? (sizeQty(p, size) || 0) : (p.stock_qty ?? 99);
+    function maxQtyFor(p, size, colorId) {
+      if (size === CUSTOM_SIZE_TOKEN) {
+        const cq = p.custom_size_stock_qty ?? 99;
+        return Math.min(99, Math.max(0, Number(cq) || 0));
+      }
+      const q = (p.color_stock_enabled && p.color_size_stock)
+        ? (sizeQty(p, size, colorId) || 0)
+        : (p.size_stock ? (sizeQty(p, size) || 0) : (p.stock_qty ?? 99));
       return Math.min(99, Math.max(0, Number(q) || 0));
     }
-    function anySizeAvailable(p) { return (p.sizes || []).some(s => sizeAvailable(p, s)); }
-    function defaultSizeFor(p) {
+    function anySizeAvailable(p) {
+      return (p.sizes || []).some(s => sizeAvailable(p, s, null)) || customSizeStockAvailable(p);
+    }
+    function defaultColorFor(p) {
+      if (!p.colors_enabled || !Array.isArray(p.colors) || !p.colors.length) return null;
+      if (p.color_stock_enabled && p.color_size_stock) {
+        const stocked = p.colors.find(c => (p.sizes || []).some(s => sizeAvailable(p, s, c.id)) || customSizeStockAvailable(p));
+        if (stocked) return stocked.id;
+      }
+      return p.colors_required ? p.colors[0].id : null;
+    }
+    function defaultDesignFor(p) {
+      if (!p.designs_enabled || !Array.isArray(p.designs) || !p.designs.length) return null;
+      return p.designs_required ? p.designs[0].id : null;
+    }
+    function defaultSizeFor(p, colorId) {
       const sizes = (p.sizes && p.sizes.length) ? p.sizes : ['L'];
-      return sizes.find(s => sizeAvailable(p, s)) || sizes[0];
+      const availStd = sizes.find(s => sizeAvailable(p, s, colorId));
+      if (availStd) return availStd;
+      if (customSizeStockAvailable(p)) return CUSTOM_SIZE_TOKEN;
+      return sizes[0];
+    }
+
+    // Deterministic image-set resolution matching utils/productOptions.js:
+    //   1. design.color_images[colorId]  2. design own images  3. color own images  4. product base images
+    function optionEntryImages(entry) {
+      if (!entry) return [];
+      return [entry.front_image, entry.back_image, ...(Array.isArray(entry.extra_images) ? entry.extra_images : [])].filter(Boolean);
+    }
+    function resolveGalleryImages(p, colorId, designId) {
+      if (!p) return [];
+      const color = colorId && Array.isArray(p.colors) ? p.colors.find(c => c.id === colorId) : null;
+      const design = designId && Array.isArray(p.designs) ? p.designs.find(d => d.id === designId) : null;
+      if (design && color && design.color_images && design.color_images[color.id]) {
+        const combo = optionEntryImages(design.color_images[color.id]);
+        if (combo.length) return combo;
+      }
+      if (design) {
+        const dImgs = optionEntryImages(design);
+        if (dImgs.length) return dImgs;
+      }
+      if (color) {
+        const cImgs = optionEntryImages(color);
+        if (cImgs.length) return cImgs;
+      }
+      return Array.isArray(p.base_images) && p.base_images.length ? p.base_images : (p.images || []);
+    }
+
+    function formatItemOptionMeta(it, opts = {}) {
+      const parts = [];
+      if (it.color) {
+        const dot = it.color_hex ? renderColorDotSvg(it.color_hex, 'color-swatch-dot-inline') : '';
+        parts.push('Color: ' + dot + esc(it.color));
+      }
+      if (it.design) parts.push('Design: ' + esc(it.design));
+      if (it.custom_size || it.size === CUSTOM_SIZE_TOKEN) {
+        const mList = Array.isArray(it.measurements) && it.measurements.length
+          ? ' (' + it.measurements.map(m => `${esc(m.label)}: ${esc(m.value)} ${esc(m.unit)}`).join(', ') + ')'
+          : '';
+        parts.push('Custom size' + mList);
+      } else if (it.size) {
+        parts.push('Size ' + esc(it.size));
+      }
+      if (opts.includeFit && it.fit) parts.push(esc(it.fit));
+      if (opts.qty != null) parts.push('Qty ' + esc(opts.qty));
+      return parts.join(' · ');
+    }
+
+    // SVG presentation attributes (`fill`) render under strict CSP `style-src`
+    // without needing inline `style="..."` attributes.
+    function safeHexFill(hex) {
+      const clean = String(hex || '').trim();
+      return /^#[0-9A-Fa-f]{6}$/.test(clean) ? clean.toUpperCase() : '#1A1815';
+    }
+    function renderColorDotSvg(hex, className) {
+      const fill = safeHexFill(hex);
+      return `<svg class="${esc(className || 'color-swatch-fill')}" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="11" fill="${fill}" stroke="rgba(26,24,21,0.22)" stroke-width="1.5"/></svg>`;
     }
 
     function lowStockBadge(p) {
@@ -783,10 +914,45 @@ earlyFetch('/api/reviews/featured');
     // ---------- Checkout ----------
     let lastOrder = null;
 
+    function cartPoolKey(p, item) {
+      if (item.custom_size || item.size === CUSTOM_SIZE_TOKEN) return `custom:${p.id}`;
+      if (p.color_stock_enabled && p.color_size_stock) return `colorSize:${p.id}:${item.color_id || ''}:${item.size}`;
+      if (p.size_stock) return `perSize:${p.id}:${item.size}`;
+      return `shared:${p.id}`;
+    }
+
+    function cartPoolUsedQty(p, item, excludeIndex) {
+      const targetKey = cartPoolKey(p, item);
+      let used = 0;
+      cart.forEach((line, idx) => {
+        if (idx === excludeIndex || line.id !== p.id) return;
+        if (cartPoolKey(p, line) === targetKey) used += Number(line.qty) || 0;
+      });
+      return used;
+    }
+
     function cartItemUnavailable(item) {
       const p = allProducts.find(p => p.id === item.id);
-      return !productsLoadedFromApi || !p || !(p.sizes || []).includes(item.size)
-        || !sizeAvailable(p, item.size) || item.qty > maxQtyFor(p, item.size);
+      if (!productsLoadedFromApi || !p) return true;
+      const isCustom = Boolean(item.custom_size) || item.size === CUSTOM_SIZE_TOKEN;
+      if (isCustom && !p.custom_size_enabled) return true;
+      if (!isCustom && !(p.sizes || []).includes(item.size)) return true;
+      if (p.colors_enabled) {
+        if ((p.colors_required || p.color_stock_enabled) && !item.color_id) return true;
+        if (item.color_id && !(p.colors || []).some(c => c.id === item.color_id)) return true;
+      } else if (item.color_id) {
+        return true;
+      }
+      if (p.designs_enabled) {
+        if (p.designs_required && !item.design_id) return true;
+        if (item.design_id && !(p.designs || []).some(d => d.id === item.design_id)) return true;
+      } else if (item.design_id) {
+        return true;
+      }
+      const sz = isCustom ? CUSTOM_SIZE_TOKEN : item.size;
+      const cap = maxQtyFor(p, sz, item.color_id || null);
+      const totalPoolUsed = cartPoolUsedQty(p, item, -1);
+      return !sizeAvailable(p, sz, item.color_id || null) || item.qty > cap || totalPoolUsed > cap;
     }
     function cartHasUnavailableItems() { return cart.some(cartItemUnavailable); }
 
@@ -863,9 +1029,10 @@ earlyFetch('/api/reviews/featured');
       wrap.innerHTML = cart.map((item) => {
         const unavailable = cartItemUnavailable(item);
         const t = item.price * item.qty; sub += t;
+        const meta = formatItemOptionMeta(item, { qty: item.qty });
         return `<div class="co-item">
           <div class="co-item-img"><img src="${esc(item.images && item.images[0] ? item.images[0] : '')}" alt="${esc(item.name)}" width="52" height="60"${srcsetAttr((item.images && item.images[0]) || '')} sizes="52px" loading="lazy" decoding="async" /></div>
-          <div class="co-item-info"><div class="co-item-name">${esc(item.name)}</div><div class="co-item-meta">Size ${esc(item.size)} · Qty ${item.qty}${unavailable ? ' · Unavailable' : ''}</div></div>
+          <div class="co-item-info"><div class="co-item-name">${esc(item.name)}</div><div class="co-item-meta">${meta}${unavailable ? ' · Unavailable' : ''}</div></div>
           <div class="co-item-price">Rs. ${t}</div>
         </div>`;
       }).join('');
@@ -921,7 +1088,19 @@ earlyFetch('/api/reviews/featured');
         const res = await fetch('/api/orders', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...f, items: cart.map(i => ({ id: i.id, qty: i.qty, size: i.size })) })
+          body: JSON.stringify({
+            ...f,
+            items: cart.map(i => {
+              const line = { id: i.id, qty: i.qty, size: i.size };
+              if (i.color_id) line.color_id = i.color_id;
+              if (i.design_id) line.design_id = i.design_id;
+              if (i.custom_size) {
+                line.custom_size = true;
+                line.measurements = Array.isArray(i.measurements) ? i.measurements : [];
+              }
+              return line;
+            })
+          })
         });
         const data = await res.json();
         if (res.ok) {
@@ -965,11 +1144,14 @@ earlyFetch('/api/reviews/featured');
       document.getElementById('confAddress').textContent = order.address + ', ' + order.city;
       document.getElementById('confShipping').textContent = order.shipping_pending ? DELIVERY_FEE_BAND + ' (confirmed by phone)' : 'Rs. ' + fmt(order.shipping);
       document.getElementById('confTotal').textContent = 'Rs. ' + fmt(order.total);
-      document.getElementById('confItems').innerHTML = (order.items || []).map(it => `
+      document.getElementById('confItems').innerHTML = (order.items || []).map(it => {
+        const meta = formatItemOptionMeta(it);
+        return `
         <div class="conf-item">
-          <span>${esc(it.name)}${it.size ? ' \u00b7 Size ' + esc(it.size) : ''} \u00d7 ${it.qty}</span>
+          <span>${esc(it.name)}${meta ? ' \u00b7 ' + meta : ''} \u00d7 ${it.qty}</span>
           <span>Rs. ${it.total}</span>
-        </div>`).join('');
+        </div>`;
+      }).join('');
 
     }
 
@@ -1272,7 +1454,14 @@ const descs = { 'all':'Every drop, every fit.','new':'Fresh ink, just dropped.',
       const p = allProducts.find(x => x.id === id);
       if (!p) return;
       if (!anySizeAvailable(p)) { showToast(p.name + ' is currently out of stock.'); return; }
-      const size = defaultSizeFor(p);
+      const needsDetail = (p.colors_enabled && (p.colors_required || p.color_stock_enabled))
+        || (p.designs_enabled && p.designs_required)
+        || (!(p.sizes || []).some(s => sizeAvailable(p, s, null)) && customSizeStockAvailable(p));
+      if (needsDetail) {
+        openProductDetail(p.id);
+        return;
+      }
+      const size = defaultSizeFor(p, null);
       if (addToCart(p, size, 1)) showToast(p.name + ' added to cart (' + size + ')');
     }
     // Screen-reader announcements (A11Y-3): every toast is mirrored into the
@@ -1637,6 +1826,182 @@ const descs = { 'all':'Every drop, every fit.','new':'Fresh ink, just dropped.',
     }
 
     // Detail page
+    function renderDetailGallery(p, imgs) {
+      detailActiveImages = imgs && imgs.length ? imgs : p.images;
+      detailAngle = 0;
+      const track = document.getElementById('galleryTrack');
+      track.innerHTML = detailActiveImages.map((img, i) => `<img src="${esc(img)}" alt="${esc(p.name)} view ${i + 1}" class="img-skel" width="900" height="1200"${srcsetAttr(img)} sizes="(max-width: 768px) 92vw, (max-width: 1279px) 45vw, 600px" loading="${i > 0 ? 'lazy' : 'eager'}" decoding="async"${i === 0 ? ' fetchpriority="high"' : ''} />`).join('');
+      requestAnimationFrame(() => sweepImageSkeletons());
+      track.style.transform = 'translateX(0)';
+      const dc = document.getElementById('detailDots');
+      if (detailActiveImages.length > 1) {
+        dc.innerHTML = detailActiveImages.map((_, i) => `<button type="button" class="detail-dot ${i === 0 ? 'active' : ''}" data-idx="${i}" aria-label="Go to image ${i + 1}"></button>`).join('');
+        dc.style.display = 'flex';
+      } else dc.style.display = 'none';
+      const th = document.getElementById('detailThumbnails');
+      th.innerHTML = detailActiveImages.map((img, i) => `<div class="detail-thumb ${i === 0 ? 'active' : ''}" role="button" tabindex="0" aria-label="View image ${i + 1}" data-action="detail-angle" data-index="${i}" data-key><img src="${esc(img)}" alt="View ${i + 1}" width="56" height="56"${srcsetAttr(img)} sizes="56px" loading="lazy" decoding="async" /></div>`).join('');
+    }
+
+    function setOptionError(id, msg) {
+      const el = document.getElementById(id);
+      if (!el) return;
+      if (msg) {
+        el.textContent = msg;
+        el.hidden = false;
+      } else {
+        el.textContent = '';
+        el.hidden = true;
+      }
+    }
+
+    function renderColorPicker(p) {
+      const block = document.getElementById('detailColorBlock');
+      const picker = document.getElementById('detailColorPicker');
+      const label = document.getElementById('detailColorLabel');
+      if (!block || !picker || !label) return;
+      const colors = p.colors_enabled && Array.isArray(p.colors) ? p.colors : [];
+      if (!colors.length) {
+        block.hidden = true;
+        picker.innerHTML = '';
+        label.textContent = '';
+        setOptionError('detailColorError', '');
+        return;
+      }
+      block.hidden = false;
+      const chosen = colors.find(c => c.id === detailColorId) || null;
+      label.textContent = chosen ? chosen.name : ((p.colors_required || p.color_stock_enabled) ? 'Select a color' : 'Optional');
+      picker.innerHTML = colors.map(c => {
+        const selected = c.id === detailColorId;
+        const colorOutOfStock = p.color_stock_enabled && p.color_size_stock
+          && !(p.sizes || []).some(s => sizeAvailable(p, s, c.id))
+          && !customSizeStockAvailable(p);
+        return `<button type="button" class="color-swatch-btn" data-color-id="${esc(c.id)}" aria-pressed="${selected}" aria-label="${esc(c.name)}${colorOutOfStock ? ' (Sold Out)' : ''}" title="${esc(c.name)}${colorOutOfStock ? ' — Sold Out' : ''}"${colorOutOfStock ? ' disabled' : ''}>${renderColorDotSvg(c.hex, 'color-swatch-fill')}</button>`;
+      }).join('');
+    }
+
+    function renderDesignPicker(p) {
+      const block = document.getElementById('detailDesignBlock');
+      const picker = document.getElementById('detailDesignPicker');
+      const label = document.getElementById('detailDesignLabel');
+      if (!block || !picker || !label) return;
+      const designs = p.designs_enabled && Array.isArray(p.designs) ? p.designs : [];
+      if (!designs.length) {
+        block.hidden = true;
+        picker.innerHTML = '';
+        label.textContent = '';
+        setOptionError('detailDesignError', '');
+        return;
+      }
+      block.hidden = false;
+      const chosen = designs.find(d => d.id === detailDesignId) || null;
+      label.textContent = chosen ? chosen.name : (p.designs_required ? 'Select a design' : 'Optional');
+      picker.innerHTML = designs.map(d => {
+        const selected = d.id === detailDesignId;
+        const thumbSrc = d.thumbnail || d.front_image || '';
+        const thumbHtml = thumbSrc ? `<img src="${esc(thumbSrc)}" alt="" width="36" height="36"${srcsetAttr(thumbSrc)} sizes="36px" loading="lazy" decoding="async" />` : '';
+        return `<button type="button" class="design-btn" data-design-id="${esc(d.id)}" aria-pressed="${selected}" title="${esc(d.name)}">${thumbHtml}<span>${esc(d.name)}</span></button>`;
+      }).join('');
+    }
+
+    function renderCustomSizePanel(p) {
+      const panel = document.getElementById('detailCustomSizePanel');
+      const fieldsEl = document.getElementById('detailCustomFields');
+      if (!panel || !fieldsEl) return;
+      const show = Boolean(p.custom_size_enabled) && detailSize === CUSTOM_SIZE_TOKEN;
+      panel.hidden = !show;
+      setOptionError('detailCustomSizeError', '');
+      if (!show) {
+        fieldsEl.innerHTML = '';
+        return;
+      }
+      const fields = Array.isArray(p.custom_size_fields) ? p.custom_size_fields : [];
+      if (!fields.length) {
+        fieldsEl.innerHTML = '';
+        return;
+      }
+      fieldsEl.innerHTML = fields.map(f => {
+        const inputId = 'customField_' + esc(f.id);
+        const errId = 'customFieldErr_' + esc(f.id);
+        const val = detailCustomDraft[f.id] !== undefined ? detailCustomDraft[f.id] : '';
+        const rangeHint = (f.min != null && f.max != null) ? `${f.min}–${f.max} ${f.unit}`
+          : (f.min != null) ? `Min ${f.min} ${f.unit}`
+          : (f.max != null) ? `Max ${f.max} ${f.unit}` : '';
+        const helperText = [rangeHint, f.helper].filter(Boolean).join(' · ');
+        return `<div class="custom-field-wrap">
+          <label class="custom-field-label" for="${inputId}">${esc(f.label)} <span class="custom-field-unit">(${esc(f.unit)})${f.required ? ' *' : ''}</span></label>
+          <div class="custom-field-input-row">
+            <input type="number" step="0.1" inputmode="decimal" id="${inputId}" data-custom-field-id="${esc(f.id)}" value="${esc(val)}"${f.min != null ? ' min="' + esc(f.min) + '"' : ' min="0.1"'}${f.max != null ? ' max="' + esc(f.max) + '"' : ''} placeholder="${f.min != null && f.max != null ? esc(f.min + '–' + f.max) : '0.0'}" aria-describedby="${errId}" />
+          </div>
+          ${helperText ? `<span class="custom-field-helper">${esc(helperText)}</span>` : ''}
+          <span class="custom-field-err" id="${errId}" hidden></span>
+        </div>`;
+      }).join('');
+    }
+
+    function scrollToDetailImage() {
+      const media = document.getElementById('detailMainImage');
+      if (!media || typeof media.getBoundingClientRect !== 'function') return;
+      const rect = media.getBoundingClientRect();
+      const headerEl = document.querySelector('.site-header');
+      const headerHeight = headerEl && headerEl.offsetHeight ? headerEl.offsetHeight : 80;
+      const topClearance = headerHeight + 12;
+      const viewHeight = window.innerHeight || document.documentElement.clientHeight || 800;
+      if (rect.top < topClearance || rect.top > viewHeight * 0.65) {
+        const targetY = Math.max(0, (window.scrollY || window.pageYOffset || 0) + rect.top - topClearance);
+        const reduced = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        try {
+          window.scrollTo({ top: targetY, behavior: reduced ? 'auto' : 'smooth' });
+        } catch (e) {
+          window.scrollTo(0, targetY);
+        }
+      }
+    }
+
+    function selectDetailColor(colorId) {
+      if (!currentProduct || !currentProduct.colors_enabled) return;
+      const allowToggleOff = !currentProduct.colors_required && !currentProduct.color_stock_enabled;
+      const nextColorId = (detailColorId === colorId && allowToggleOff) ? null : colorId;
+      detailColorId = nextColorId;
+      setOptionError('detailColorError', '');
+      if (currentProduct.color_stock_enabled && detailSize !== CUSTOM_SIZE_TOKEN && !sizeAvailable(currentProduct, detailSize, detailColorId)) {
+        detailSize = defaultSizeFor(currentProduct, detailColorId);
+      }
+      detailQty = Math.max(1, Math.min(detailQty, Math.max(1, maxQtyFor(currentProduct, detailSize, detailColorId))));
+      document.getElementById('detailQty').textContent = detailQty;
+      renderColorPicker(currentProduct);
+      renderSizePicker(currentProduct);
+      renderDetailGallery(currentProduct, resolveGalleryImages(currentProduct, detailColorId, detailDesignId));
+      scrollToDetailImage();
+    }
+
+    function selectDetailDesign(designId) {
+      if (!currentProduct || !currentProduct.designs_enabled) return;
+      const allowToggleOff = !currentProduct.designs_required;
+      const nextDesignId = (detailDesignId === designId && allowToggleOff) ? null : designId;
+      detailDesignId = nextDesignId;
+      setOptionError('detailDesignError', '');
+      renderDesignPicker(currentProduct);
+      renderDetailGallery(currentProduct, resolveGalleryImages(currentProduct, detailColorId, detailDesignId));
+      scrollToDetailImage();
+    }
+
+    document.addEventListener('click', (e) => {
+      const swatch = e.target.closest('#detailColorPicker .color-swatch-btn');
+      if (swatch && !swatch.disabled) selectDetailColor(swatch.dataset.colorId);
+      const dBtn = e.target.closest('#detailDesignPicker .design-btn');
+      if (dBtn && !dBtn.disabled) selectDetailDesign(dBtn.dataset.designId);
+    });
+    document.addEventListener('input', (e) => {
+      const cf = e.target.closest('#detailCustomFields input[data-custom-field-id]');
+      if (!cf) return;
+      const fid = cf.dataset.customFieldId;
+      detailCustomDraft[fid] = cf.value;
+      cf.removeAttribute('aria-invalid');
+      const errSpan = document.getElementById('customFieldErr_' + fid);
+      if (errSpan) { errSpan.textContent = ''; errSpan.hidden = true; }
+      setOptionError('detailCustomSizeError', '');
+    });
+
     function openProductDetail(productId) {
       const p = allProducts.find(x => x.id === productId);
       if (!p) return;
@@ -1648,32 +2013,31 @@ const descs = { 'all':'Every drop, every fit.','new':'Fresh ink, just dropped.',
       // A stale "Thanks for your review" from an earlier visit must not show
       // before any review is submitted on this page view.
       document.getElementById('rvError').style.display = 'none';
-      currentProduct = p; detailQty = 1; detailSize = defaultSizeFor(p); detailAngle = 0;
+      currentProduct = p;
+      detailQty = 1;
+      detailColorId = defaultColorFor(p);
+      detailDesignId = defaultDesignFor(p);
+      detailSize = defaultSizeFor(p, detailColorId);
+      detailCustomDraft = {};
+      detailAngle = 0;
+      setOptionError('detailColorError', '');
+      setOptionError('detailDesignError', '');
+      setOptionError('detailCustomSizeError', '');
       navigateTo('product');
       document.getElementById('detailName').textContent = p.name;
       document.getElementById('detailPrice').innerHTML = detailPriceHtml(p);
       document.getElementById('stickyPrice').textContent = 'Rs. ' + fmt(getPriceRange(p).min);
       document.getElementById('detailDesc').textContent = p.desc;
       document.getElementById('detailUrgency').innerHTML = '';
-      document.getElementById('detailRating').innerHTML = p.review_count > 0
-        ? `${starsOnlyHtml(p.avg_rating)} <span class="rating-avg">${Number(p.avg_rating).toFixed(1)}</span> <span class="rating-count">(${p.review_count} review${p.review_count > 1 ? 's' : ''})</span>`
-        : '<span class="review-no">No reviews yet</span>';
+      applyReviewSettingsToPage(p);
       renderUrgency(p);
       trackRecentlyViewed(p.id);
       renderRelated(p);
       loadReviews(p.id);
       document.getElementById('detailQty').textContent = '1';
-      const track = document.getElementById('galleryTrack');
-      track.innerHTML = p.images.map((img,i) => `<img src="${esc(img)}" alt="${esc(p.name)} view ${i+1}" class="img-skel" width="900" height="1200"${srcsetAttr(img)} sizes="(max-width: 768px) 92vw, (max-width: 1279px) 45vw, 600px" loading="${i>0?'lazy':'eager'}" decoding="async"${i===0?' fetchpriority="high"':''} />`).join('');
-      requestAnimationFrame(() => sweepImageSkeletons());
-      track.style.transform = 'translateX(0)';
-      const dc = document.getElementById('detailDots');
-      if (p.images.length > 1) {
-        dc.innerHTML = p.images.map((_,i) => `<button type="button" class="detail-dot ${i===0?'active':''}" data-idx="${i}" aria-label="Go to image ${i+1}"></button>`).join('');
-        dc.style.display = 'flex';
-      } else dc.style.display = 'none';
-      const th = document.getElementById('detailThumbnails');
-      th.innerHTML = p.images.map((img,i) => `<div class="detail-thumb ${i===0?'active':''}" role="button" tabindex="0" aria-label="View image ${i+1}" data-action="detail-angle" data-index="${i}" data-key><img src="${esc(img)}" alt="View ${i+1}" width="56" height="56"${srcsetAttr(img)} sizes="56px" loading="lazy" decoding="async" /></div>`).join('');
+      renderDetailGallery(p, resolveGalleryImages(p, detailColorId, detailDesignId));
+      renderColorPicker(p);
+      renderDesignPicker(p);
       renderSizePicker(p);
       renderDetailTabs(p);
       setupGallerySwipe();
@@ -1725,11 +2089,12 @@ const descs = { 'all':'Every drop, every fit.','new':'Fresh ink, just dropped.',
     }
 
     function switchDetailAngle(index) {
-      if (!currentProduct || index < 0 || index >= currentProduct.images.length) return;
+      const imgs = detailActiveImages.length ? detailActiveImages : (currentProduct ? currentProduct.images : []);
+      if (!currentProduct || index < 0 || index >= imgs.length) return;
       detailAngle = index;
       document.getElementById('galleryTrack').style.transform = `translateX(-${index * 100}%)`;
-      document.querySelectorAll('#detailDots .detail-dot').forEach((d,i) => d.classList.toggle('active', i === index));
-      document.querySelectorAll('#detailThumbnails .detail-thumb').forEach((t,i) => t.classList.toggle('active', i === index));
+      document.querySelectorAll('#detailDots .detail-dot').forEach((d, i) => d.classList.toggle('active', i === index));
+      document.querySelectorAll('#detailThumbnails .detail-thumb').forEach((t, i) => t.classList.toggle('active', i === index));
     }
     // Dot + thumbnail clicks are delegated — dots are real <button>s now (a11y).
     document.addEventListener('click', (e) => {
@@ -1739,41 +2104,141 @@ const descs = { 'all':'Every drop, every fit.','new':'Fresh ink, just dropped.',
 
     function detailChangeQty(d) {
       if (!currentProduct || !anySizeAvailable(currentProduct)) return;
-      const cap = currentProduct ? Math.max(1, maxQtyFor(currentProduct, detailSize)) : 99;
+      const cap = currentProduct ? Math.max(1, maxQtyFor(currentProduct, detailSize, detailColorId)) : 99;
       detailQty = Math.max(1, Math.min(cap, detailQty + d));
       document.getElementById('detailQty').textContent = detailQty;
     }
-    function detailAddToCart() { if (currentProduct) addToCart(currentProduct, detailSize, detailQty); }
 
-    // Size picker on the product page. One size is shown as plain text; several
-    // sizes become selectable buttons, with sold-out sizes disabled.
+    function collectAndValidateDetailOptions(p) {
+      let chosenColor = null;
+      if (p.colors_enabled && Array.isArray(p.colors) && p.colors.length) {
+        if (detailColorId) chosenColor = p.colors.find(c => c.id === detailColorId) || null;
+        if (!chosenColor && (p.colors_required || p.color_stock_enabled)) {
+          setOptionError('detailColorError', 'Please choose a color.');
+          const firstSwatch = document.querySelector('#detailColorPicker .color-swatch-btn:not(:disabled)');
+          if (firstSwatch) firstSwatch.focus();
+          return { error: 'Please choose a color.' };
+        }
+      }
+      let chosenDesign = null;
+      if (p.designs_enabled && Array.isArray(p.designs) && p.designs.length) {
+        if (detailDesignId) chosenDesign = p.designs.find(d => d.id === detailDesignId) || null;
+        if (!chosenDesign && p.designs_required) {
+          setOptionError('detailDesignError', 'Please choose a design.');
+          const firstDesign = document.querySelector('#detailDesignPicker .design-btn:not(:disabled)');
+          if (firstDesign) firstDesign.focus();
+          return { error: 'Please choose a design.' };
+        }
+      }
+      const isCustom = Boolean(p.custom_size_enabled) && detailSize === CUSTOM_SIZE_TOKEN;
+      let measurements = null;
+      if (isCustom) {
+        const fields = Array.isArray(p.custom_size_fields) ? p.custom_size_fields : [];
+        measurements = [];
+        let firstBadEl = null;
+        let firstBadMsg = '';
+        for (const f of fields) {
+          const inp = document.getElementById('customField_' + f.id);
+          const errSpan = document.getElementById('customFieldErr_' + f.id);
+          const raw = inp ? inp.value.trim() : String(detailCustomDraft[f.id] || '').trim();
+          let fieldErr = '';
+          if (!raw) {
+            if (f.required) fieldErr = `Enter ${f.label} (${f.unit}).`;
+          } else if (!/^\d+(?:\.\d{1,2})?$/.test(raw)) {
+            fieldErr = `${f.label} must be a positive number.`;
+          } else {
+            const num = Number(raw);
+            if (!Number.isFinite(num) || num <= 0 || num > 1000) {
+              fieldErr = `${f.label} must be between 0.1 and 1000 ${f.unit}.`;
+            } else if (f.min != null && num < f.min) {
+              fieldErr = `${f.label} must be at least ${f.min} ${f.unit}.`;
+            } else if (f.max != null && num > f.max) {
+              fieldErr = `${f.label} must be at most ${f.max} ${f.unit}.`;
+            } else {
+              measurements.push({ id: f.id, label: f.label, value: Math.round(num * 100) / 100, unit: f.unit });
+            }
+          }
+          if (fieldErr) {
+            if (inp) inp.setAttribute('aria-invalid', 'true');
+            if (errSpan) { errSpan.textContent = fieldErr; errSpan.hidden = false; }
+            if (!firstBadEl && inp) firstBadEl = inp;
+            if (!firstBadMsg) firstBadMsg = fieldErr;
+          } else {
+            if (inp) inp.removeAttribute('aria-invalid');
+            if (errSpan) { errSpan.textContent = ''; errSpan.hidden = true; }
+          }
+        }
+        if (firstBadMsg) {
+          setOptionError('detailCustomSizeError', 'Please check your custom measurements.');
+          if (firstBadEl && firstBadEl.focus) firstBadEl.focus();
+          return { error: firstBadMsg };
+        }
+      }
+      return {
+        color: chosenColor,
+        design: chosenDesign,
+        custom_size: isCustom,
+        measurements
+      };
+    }
+
+    function detailAddToCart() {
+      if (!currentProduct) return;
+      const validated = collectAndValidateDetailOptions(currentProduct);
+      if (validated.error) {
+        showToast(validated.error);
+        return;
+      }
+      addToCart(currentProduct, detailSize, detailQty, validated);
+    }
+
+    // Size picker on the product page. One size is shown as plain text unless
+    // custom sizing is also enabled; several sizes become selectable buttons.
     function renderSizePicker(p) {
       const block = document.getElementById('detailSizeBlock');
       const picker = document.getElementById('detailSizePicker');
       const note = document.getElementById('detailSizeNote');
       if (!block || !picker || !note) return;
       const sizes = (p.sizes && p.sizes.length) ? p.sizes : ['L'];
-      // Stickers are sold as "One Size" — nothing to choose, so the block is hidden.
-      const oneSizeOnly = sizes.length === 1 && sizes[0] === 'One Size';
+      const hasCustom = Boolean(p.custom_size_enabled);
+      // Stickers are sold as "One Size" — nothing to choose unless custom size is enabled.
+      const oneSizeOnly = !hasCustom && sizes.length === 1 && sizes[0] === 'One Size';
       block.style.display = oneSizeOnly ? 'none' : '';
-      if (oneSizeOnly) { picker.innerHTML = ''; note.textContent = ''; return; }
-      if (sizes.length === 1) {
+      if (oneSizeOnly) { picker.innerHTML = ''; note.textContent = ''; renderCustomSizePanel(p); return; }
+      if (!hasCustom && sizes.length === 1) {
         picker.innerHTML = `<div class="size-single">${esc(sizes[0])}</div>`;
-        note.textContent = sizeAvailable(p, sizes[0]) ? 'This is the only size available for this piece.' : 'Sold Out';
+        note.textContent = sizeAvailable(p, sizes[0], detailColorId) ? 'This is the only size available for this piece.' : 'Sold Out';
+        renderCustomSizePanel(p);
         return;
       }
-      picker.innerHTML = sizes.map((s, i) => {
-        const avail = sizeAvailable(p, s);
+      let buttonsHtml = sizes.map((s, i) => {
+        const avail = sizeAvailable(p, s, detailColorId);
         const selected = s === detailSize;
         return `<div class="size-option"><button type="button" class="size-btn${selected ? ' selected' : ''}" data-size="${esc(s)}" aria-pressed="${selected}"${avail ? '' : ' disabled aria-describedby="detailSizeStatus' + i + '"'} title="${avail ? esc(s) : 'Sold out in ' + esc(s)}">${esc(s)}</button><span class="size-stock-status" id="detailSizeStatus${i}">${avail ? '' : 'Sold Out'}</span></div>`;
       }).join('');
-      const left = sizeQty(p, detailSize);
-      note.textContent = !anySizeAvailable(p) ? 'Sold Out' : (left != null && left > 0 && left <= 5) ? `Only ${left} left in size ${detailSize}` : '';
+      if (hasCustom) {
+        const customAvail = customSizeStockAvailable(p);
+        const customSelected = detailSize === CUSTOM_SIZE_TOKEN;
+        buttonsHtml += `<div class="size-option"><button type="button" class="size-btn size-btn-custom${customSelected ? ' selected' : ''}" data-size="${CUSTOM_SIZE_TOKEN}" aria-pressed="${customSelected}"${customAvail ? '' : ' disabled aria-describedby="detailSizeStatusCustom"'} title="${customAvail ? 'Custom size (made to order)' : 'Custom size sold out'}">Custom size</button><span class="size-stock-status" id="detailSizeStatusCustom">${customAvail ? '' : 'Sold Out'}</span></div>`;
+      }
+      picker.innerHTML = buttonsHtml;
+      const left = sizeQty(p, detailSize, detailColorId);
+      if (!anySizeAvailable(p)) {
+        note.textContent = 'Sold Out';
+      } else if (detailSize === CUSTOM_SIZE_TOKEN) {
+        note.textContent = (left != null && left > 0 && left <= 5) ? `Only ${left} custom-sized slot${left === 1 ? '' : 's'} left` : 'Made to your measurements — no extra charge.';
+      } else {
+        note.textContent = (left != null && left > 0 && left <= 5) ? `Only ${left} left in size ${detailSize}` : '';
+      }
+      renderCustomSizePanel(p);
     }
     function selectDetailSize(size) {
-      if (!currentProduct || !(currentProduct.sizes || []).includes(size) || !sizeAvailable(currentProduct, size)) return;
+      if (!currentProduct) return;
+      const isCustom = size === CUSTOM_SIZE_TOKEN && currentProduct.custom_size_enabled;
+      const isStd = (currentProduct.sizes || []).includes(size);
+      if ((!isCustom && !isStd) || !sizeAvailable(currentProduct, size, detailColorId)) return;
       detailSize = size;
-      detailQty = Math.max(1, Math.min(detailQty, maxQtyFor(currentProduct, size)));
+      detailQty = Math.max(1, Math.min(detailQty, Math.max(1, maxQtyFor(currentProduct, size, detailColorId))));
       document.getElementById('detailQty').textContent = detailQty;
       renderSizePicker(currentProduct);
     }
@@ -1787,7 +2252,8 @@ const descs = { 'all':'Every drop, every fit.','new':'Fresh ink, just dropped.',
     // Tap/click the main image to open a full-screen zoom of the current angle.
     function openImageZoom() {
       if (!currentProduct) return;
-      const src = currentProduct.images[detailAngle];
+      const imgs = detailActiveImages.length ? detailActiveImages : currentProduct.images;
+      const src = imgs[detailAngle];
       if (!src) return;
       const overlay = document.getElementById('imageZoomOverlay');
       const img = document.getElementById('zoomImage');
@@ -1819,7 +2285,8 @@ const descs = { 'all':'Every drop, every fit.','new':'Fresh ink, just dropped.',
       let sx = 0, sy = 0, drag = false, ct = 0;
       const tk = document.getElementById('galleryTrack');
       el.addEventListener('touchstart', function(e) {
-        if (!currentProduct || currentProduct.images.length <= 1) return;
+        const imgs = detailActiveImages.length ? detailActiveImages : (currentProduct ? currentProduct.images : []);
+        if (!currentProduct || imgs.length <= 1) return;
         sx = e.touches[0].clientX; sy = e.touches[0].clientY; drag = true;
         ct = -detailAngle * el.offsetWidth; tk.style.transition = 'none';
       }, { passive: true });
@@ -1832,11 +2299,12 @@ const descs = { 'all':'Every drop, every fit.','new':'Fresh ink, just dropped.',
       }, { passive: false });
       el.addEventListener('touchend', function(e) {
         if (!drag || !currentProduct) return;
+        const imgs = detailActiveImages.length ? detailActiveImages : currentProduct.images;
         drag = false; tk.style.transition = 'transform 0.25s ease';
         const dx = e.changedTouches[0].clientX - sx;
         const th = el.offsetWidth * 0.2;
         let na = detailAngle;
-        if (dx < -th && detailAngle < currentProduct.images.length - 1) na = detailAngle + 1;
+        if (dx < -th && detailAngle < imgs.length - 1) na = detailAngle + 1;
         else if (dx > th && detailAngle > 0) na = detailAngle - 1;
         if (Math.abs(dx) > 10) lastGallerySwipe = Date.now(); // swipe, not a tap
         switchDetailAngle(na);
@@ -1859,6 +2327,48 @@ const descs = { 'all':'Every drop, every fit.','new':'Fresh ink, just dropped.',
     }
 
     // ---------- Reviews & Ratings ----------
+    let reviewSettings = { reviews_enabled: true, reviews_require_order: true };
+
+    async function fetchReviewSettings() {
+      try {
+        const res = await fetch('/api/reviews/settings');
+        if (res && res.ok) {
+          const data = await res.json();
+          if (data && typeof data === 'object') {
+            if (typeof data.reviews_enabled === 'boolean') reviewSettings.reviews_enabled = data.reviews_enabled;
+            if (typeof data.reviews_require_order === 'boolean') reviewSettings.reviews_require_order = data.reviews_require_order;
+          }
+        }
+      } catch (e) { /* keep defaults */ }
+      return reviewSettings;
+    }
+
+    function applyReviewSettingsToPage(p) {
+      const section = document.getElementById('reviewsSection');
+      const ratingEl = document.getElementById('detailRating');
+      const verifyWrap = document.querySelector('#reviewsSection .review-verify');
+      const noteEl = document.querySelector('#reviewsSection .review-form-note');
+      const enabled = reviewSettings.reviews_enabled !== false;
+      const requireOrder = reviewSettings.reviews_require_order !== false;
+
+      if (section) section.classList.toggle('is-hidden', !enabled);
+      if (ratingEl && p) {
+        if (!enabled) {
+          ratingEl.innerHTML = '';
+        } else {
+          ratingEl.innerHTML = p.review_count > 0
+            ? `${starsOnlyHtml(p.avg_rating)} <span class="rating-avg">${Number(p.avg_rating).toFixed(1)}</span> <span class="rating-count">(${p.review_count} review${p.review_count > 1 ? 's' : ''})</span>`
+            : '<span class="review-no">No reviews yet</span>';
+        }
+      }
+      if (verifyWrap) verifyWrap.hidden = !requireOrder;
+      if (noteEl) {
+        noteEl.innerHTML = requireOrder
+          ? 'Only customers with a <strong>delivered</strong> order can review — we verify your order number and phone to keep reviews authentic.'
+          : 'Share your thoughts on this piece — no order number needed.';
+      }
+    }
+
     // Per-browser token identifying "this reviewer". Sent with review
     // submissions and review fetches so a reviewer instantly sees their OWN
     // pending review (only on this device) while it awaits moderation.
@@ -1889,12 +2399,21 @@ const descs = { 'all':'Every drop, every fit.','new':'Fresh ink, just dropped.',
       list.setAttribute('aria-busy', 'true');
       let reviews = [];
       try {
-        const res = await fetch('/api/reviews?product_id=' + encodeURIComponent(productId), {
-          headers: { 'X-Viewer-Token': getReviewViewerToken() }
-        });
+        const [, res] = await Promise.all([
+          fetchReviewSettings(),
+          fetch('/api/reviews?product_id=' + encodeURIComponent(productId), {
+            headers: { 'X-Viewer-Token': getReviewViewerToken() }
+          })
+        ]);
         if (res.ok) reviews = await res.json();
       } catch (e) { reviews = []; }
       list.removeAttribute('aria-busy');
+      applyReviewSettingsToPage(currentProduct);
+      if (reviewSettings.reviews_enabled === false) {
+        summary.innerHTML = '';
+        list.innerHTML = '';
+        return;
+      }
       if (!reviews.length) {
         summary.innerHTML = '<span class="review-no">No reviews yet.</span>';
         list.innerHTML = '<p class="text-gray-sm">Be the first to share your experience.</p>';
@@ -1922,6 +2441,12 @@ const descs = { 'all':'Every drop, every fit.','new':'Fresh ink, just dropped.',
       e.preventDefault();
       const errEl = document.getElementById('rvError');
       if (!currentProduct) return;
+      if (reviewSettings.reviews_enabled === false) {
+        errEl.style.color = 'var(--accent)';
+        errEl.textContent = 'Customer reviews are currently disabled.';
+        errEl.style.display = 'block';
+        return;
+      }
       const selected = document.querySelector('#starInput button[aria-checked="true"]');
       const rating = selected ? Number(selected.dataset.v) : 0;
       const comment = document.getElementById('rvComment').value.trim();
@@ -1930,7 +2455,12 @@ const descs = { 'all':'Every drop, every fit.','new':'Fresh ink, just dropped.',
       const name = document.getElementById('rvName').value.trim();
       errEl.style.color = 'var(--accent)';
       if (!rating) { errEl.textContent = 'Please select a star rating.'; errEl.style.display = 'block'; return; }
-      if (!order || !phone) { errEl.textContent = 'Enter the order number and phone from your delivered order.'; errEl.style.display = 'block'; return; }
+      const requireOrder = reviewSettings.reviews_require_order !== false;
+      if ((requireOrder || order || phone) && (!order || !phone)) {
+        errEl.textContent = 'Enter the order number and phone from your delivered order.';
+        errEl.style.display = 'block';
+        return;
+      }
       const btn = e.target.querySelector('button[type=submit]');
       setButtonLoading(btn, true, 'Submitting…');
       try {
@@ -2221,11 +2751,14 @@ const descs = { 'all':'Every drop, every fit.','new':'Fresh ink, just dropped.',
               <div><span>Delivery charge</span><span>${o.status === 'cancelled' ? 'Not charged' : o.shipping_pending ? DELIVERY_FEE_BAND + ' (confirmed by phone)' : 'Rs. ' + fmt(o.shipping)}</span></div>
               <div><span>${o.shipping_pending || o.status === 'cancelled' ? 'Total (before delivery)' : 'Total'}</span><span>Rs. ${o.total}</span></div>
             </div>
-            <div class="track-items">${(o.items || []).map(it => `
+            <div class="track-items">${(o.items || []).map(it => {
+              const meta = formatItemOptionMeta(it);
+              return `
               <div class="conf-item">
-                <span>${esc(it.name)}${it.size ? ' · Size ' + esc(it.size) : ''} × ${it.qty}</span>
+                <span>${esc(it.name)}${meta ? ' · ' + meta : ''} × ${it.qty}</span>
                 <span>Rs. ${it.total}</span>
-              </div>`).join('')}</div>
+              </div>`;
+            }).join('')}</div>
             <p class="track-help">This order was cancelled. If you weren't expecting this or have questions about a refund, WhatsApp us at +92 322 804 2633 with your order number.</p>
           </div>`;
         document.getElementById('trkResult').style.display = 'block';
@@ -2242,11 +2775,14 @@ const descs = { 'all':'Every drop, every fit.','new':'Fresh ink, just dropped.',
           <span class="track-dot">${i <= idx ? '✓' : ''}</span>
           <span class="track-label">${stepLabel(s)}</span>
         </div>`).join('');
-      const items = (o.items || []).map(it => `
+      const items = (o.items || []).map(it => {
+        const meta = formatItemOptionMeta(it);
+        return `
         <div class="conf-item">
-          <span>${esc(it.name)}${it.size ? ' · Size ' + esc(it.size) : ''} × ${it.qty}</span>
+          <span>${esc(it.name)}${meta ? ' · ' + meta : ''} × ${it.qty}</span>
           <span>Rs. ${it.total}</span>
-        </div>`).join('');
+        </div>`;
+      }).join('');
       document.getElementById('trkResult').innerHTML = `
         <div class="track-result">
           <div class="track-top">
@@ -2277,21 +2813,69 @@ const descs = { 'all':'Every drop, every fit.','new':'Fresh ink, just dropped.',
     }
 
     // Cart
-    function addToCart(product, size, qty) {
+    function cartLineKey(id, size, opts = {}) {
+      const cid = opts.color_id || (opts.color && opts.color.id) || '';
+      const did = opts.design_id || (opts.design && opts.design.id) || '';
+      const isCustom = Boolean(opts.custom_size) || size === CUSTOM_SIZE_TOKEN;
+      const mKey = isCustom && Array.isArray(opts.measurements)
+        ? opts.measurements.map(m => `${m.id || m.label}:${m.value}`).join('|')
+        : '';
+      return `${id}::${isCustom ? CUSTOM_SIZE_TOKEN : size}::${cid}::${did}::${mKey}`;
+    }
+
+    function addToCart(product, size, qty, opts = {}) {
       if (!productsLoadedFromApi) { showToast('Shop temporarily unavailable. Please retry loading products.'); return false; }
       if (!isAvailable(product)) { showToast(product.name + ' is currently out of stock.'); return false; }
-      if (!sizeAvailable(product, size)) { showToast(product.name + ' is sold out in size ' + size + '.'); return false; }
-      const cap = maxQtyFor(product, size);
-      const e = cart.find(i => i.id === product.id && i.size === size);
+      const chosenColor = opts.color || null;
+      const chosenDesign = opts.design || null;
+      const colorId = chosenColor ? chosenColor.id : (opts.color_id || null);
+      const designId = chosenDesign ? chosenDesign.id : (opts.design_id || null);
+      const isCustom = Boolean(opts.custom_size) || size === CUSTOM_SIZE_TOKEN;
+      const effectiveSize = isCustom ? CUSTOM_SIZE_TOKEN : size;
+      if (!sizeAvailable(product, effectiveSize, colorId)) {
+        showToast(product.name + ' is sold out in ' + (isCustom ? 'custom size' : 'size ' + size) + '.');
+        return false;
+      }
+      const cap = maxQtyFor(product, effectiveSize, colorId);
+      const candidateItem = {
+        id: product.id,
+        size: effectiveSize,
+        color_id: colorId,
+        design_id: designId,
+        custom_size: isCustom,
+        measurements: isCustom && Array.isArray(opts.measurements) ? opts.measurements : null
+      };
+      const lineSignature = cartLineKey(product.id, effectiveSize, candidateItem);
+      const existingIdx = cart.findIndex(i => cartLineKey(i.id, i.size, i) === lineSignature);
+      const poolOthers = cartPoolUsedQty(product, candidateItem, existingIdx);
+      const e = existingIdx >= 0 ? cart[existingIdx] : null;
       if (e) {
-        if (e.qty + qty > cap) { showToast('Not enough stock available.'); return false; }
+        if (poolOthers + e.qty + qty > cap) { showToast('Not enough stock available.'); return false; }
         e.qty += qty;
       } else {
-        if (qty > cap) { showToast('Not enough stock available.'); return false; }
-        cart.push({ ...product, size, qty: Math.min(99, qty) });
+        if (poolOthers + qty > cap) { showToast('Not enough stock available.'); return false; }
+        const resolvedImgs = resolveGalleryImages(product, colorId, designId);
+        cart.push({
+          ...product,
+          images: resolvedImgs.length ? resolvedImgs : product.images,
+          size: effectiveSize,
+          qty: Math.min(99, qty),
+          color_id: colorId,
+          color: chosenColor ? chosenColor.name : (opts.color_name || null),
+          color_hex: chosenColor ? chosenColor.hex : null,
+          design_id: designId,
+          design: chosenDesign ? chosenDesign.name : (opts.design_name || null),
+          custom_size: isCustom,
+          measurements: isCustom && Array.isArray(opts.measurements) ? opts.measurements : null
+        });
       }
       updateCartUI();
-      announce(product.name + ' added to cart (' + size + ')');
+      const summaryBits = [
+        chosenColor ? chosenColor.name : null,
+        chosenDesign ? chosenDesign.name : null,
+        isCustom ? 'Custom size' : effectiveSize
+      ].filter(Boolean).join(', ');
+      announce(product.name + ' added to cart (' + summaryBits + ')');
       const badge = document.getElementById('cartCount');
       badge.classList.add('bump');
       setTimeout(() => badge.classList.remove('bump'), 300);
@@ -2317,7 +2901,8 @@ const descs = { 'all':'Every drop, every fit.','new':'Fresh ink, just dropped.',
       items.innerHTML = cart.map((item,i) => {
         const unavailable = cartItemUnavailable(item);
         const t = item.price * item.qty; sub += t;
-        return `<div class="cart-item"><div class="cart-item-image"><img src="${esc(item.images[0])}" alt="${esc(item.name)}" width="55" height="55"${srcsetAttr(item.images[0])} sizes="55px" loading="lazy" decoding="async" /></div><div class="cart-item-info"><h3>${esc(item.name)}</h3><div class="cart-item-meta">Size: ${esc(item.size)} · ${esc(item.fit)}${unavailable ? ' · Sold Out — unavailable' : ''}</div><div class="cart-item-price">Rs. ${t}</div></div><div class="wishlist-item-actions-end"><div class="cart-item-qty"><button data-action="cart-qty" data-index="${i}" data-delta="-1"${unavailable ? ' disabled' : ''}>−</button><span>${item.qty}</span><button data-action="cart-qty" data-index="${i}" data-delta="1"${unavailable ? ' disabled' : ''}>+</button></div><button class="cart-item-remove" data-action="cart-remove" data-index="${i}">Remove</button></div></div>`;
+        const meta = formatItemOptionMeta(item, { includeFit: true });
+        return `<div class="cart-item"><div class="cart-item-image"><img src="${esc(item.images[0])}" alt="${esc(item.name)}" width="55" height="55"${srcsetAttr(item.images[0])} sizes="55px" loading="lazy" decoding="async" /></div><div class="cart-item-info"><h3>${esc(item.name)}</h3><div class="cart-item-meta">${meta}${unavailable ? ' · Sold Out — unavailable' : ''}</div><div class="cart-item-price">Rs. ${t}</div></div><div class="wishlist-item-actions-end"><div class="cart-item-qty"><button data-action="cart-qty" data-index="${i}" data-delta="-1"${unavailable ? ' disabled' : ''}>−</button><span>${item.qty}</span><button data-action="cart-qty" data-index="${i}" data-delta="1"${unavailable ? ' disabled' : ''}>+</button></div><button class="cart-item-remove" data-action="cart-remove" data-index="${i}">Remove</button></div></div>`;
       }).join('');
       document.getElementById('cartSubtotal').textContent = 'Rs. ' + fmt(sub);
     }
@@ -2325,7 +2910,10 @@ const descs = { 'all':'Every drop, every fit.','new':'Fresh ink, just dropped.',
     function changeCartQty(i,d) {
       if (!cart[i] || cartItemUnavailable(cart[i])) { showToast('This item is unavailable. Remove it from your cart.'); return; }
       if (cart[i].qty + d <= 0) { removeFromCart(i); return; }
-      if (cart[i].qty + d > maxQtyFor(cart[i], cart[i].size)) { showToast('Not enough stock available.'); return; }
+      const p = allProducts.find(x => x.id === cart[i].id) || cart[i];
+      const cap = maxQtyFor(p, cart[i].size, cart[i].color_id || null);
+      const poolOthers = cartPoolUsedQty(p, cart[i], i);
+      if (poolOthers + cart[i].qty + d > cap) { showToast('Not enough stock available.'); return; }
       cart[i].qty += d; updateCartUI(); announce(cart[i].name + ' quantity ' + cart[i].qty + '.');
     }
     function toggleCart(force) {
@@ -2413,7 +3001,11 @@ const descs = { 'all':'Every drop, every fit.','new':'Fresh ink, just dropped.',
     function mapApiProducts(data) {
       return data.map(p => {
         const imgs = [p.front_image, p.back_image, ...(p.extra_images || [])].filter(Boolean);
+        const baseImages = imgs.length ? imgs : [placeholderImg(p.name)];
         const effective = p.sale_price && p.sale_price < p.price ? p.sale_price : p.price;
+        const customSizeEnabled = Boolean(p.custom_size_enabled);
+        const customSizeStock = p.custom_size_stock_qty != null ? p.custom_size_stock_qty : null;
+        const customAvail = customSizeEnabled && (customSizeStock == null || Number(customSizeStock) > 0);
         return {
           id: p.id,
           name: p.name,
@@ -2428,8 +3020,20 @@ const descs = { 'all':'Every drop, every fit.','new':'Fresh ink, just dropped.',
           fabric_care: p.fabric_care || null,
           fit_guide: p.fit_guide || null,
           sizes: p.sizes || ['S','M','L','XL','XXL'],
-          images: imgs.length ? imgs : [placeholderImg(p.name)],
-          in_stock: p.in_stock !== false && (p.stock_qty == null || Number(p.stock_qty) > 0),
+          images: baseImages,
+          base_images: baseImages,
+          colors: Array.isArray(p.colors) ? p.colors : [],
+          colors_enabled: Boolean(p.colors_enabled) && Array.isArray(p.colors) && p.colors.length > 0,
+          colors_required: Boolean(p.colors_required),
+          color_stock_enabled: Boolean(p.color_stock_enabled),
+          color_size_stock: p.color_size_stock || null,
+          designs: Array.isArray(p.designs) ? p.designs : [],
+          designs_enabled: Boolean(p.designs_enabled) && Array.isArray(p.designs) && p.designs.length > 0,
+          designs_required: Boolean(p.designs_required),
+          custom_size_enabled: customSizeEnabled,
+          custom_size_stock_qty: customSizeStock,
+          custom_size_fields: Array.isArray(p.custom_size_fields) ? p.custom_size_fields : [],
+          in_stock: p.in_stock !== false && (p.stock_qty == null || Number(p.stock_qty) > 0 || customAvail),
           on_sale: !!(p.sale_price && p.sale_price < p.price),
           sale_price: p.sale_price && p.sale_price < p.price ? p.sale_price : null,
           created_at: p.created_at || null,
@@ -2578,10 +3182,25 @@ const descs = { 'all':'Every drop, every fit.','new':'Fresh ink, just dropped.',
           const fresh = allProducts.find(p => p.id === currentProduct.id);
           if (fresh) {
             currentProduct = fresh;
-            if (!sizeAvailable(fresh, detailSize)) detailSize = defaultSizeFor(fresh);
-            detailQty = Math.max(1, Math.min(detailQty, maxQtyFor(fresh, detailSize)));
+            if (fresh.colors_enabled) {
+              const validColor = (fresh.colors || []).some(c => c.id === detailColorId);
+              if (!validColor) detailColorId = defaultColorFor(fresh);
+            } else {
+              detailColorId = null;
+            }
+            if (fresh.designs_enabled) {
+              const validDesign = (fresh.designs || []).some(d => d.id === detailDesignId);
+              if (!validDesign) detailDesignId = defaultDesignFor(fresh);
+            } else {
+              detailDesignId = null;
+            }
+            if (!sizeAvailable(fresh, detailSize, detailColorId)) detailSize = defaultSizeFor(fresh, detailColorId);
+            detailQty = Math.max(1, Math.min(detailQty, Math.max(1, maxQtyFor(fresh, detailSize, detailColorId))));
             document.getElementById('detailQty').textContent = detailQty;
+            renderColorPicker(fresh);
+            renderDesignPicker(fresh);
             renderSizePicker(fresh);
+            renderDetailGallery(fresh, resolveGalleryImages(fresh, detailColorId, detailDesignId));
             renderDetailAvailability(fresh);
             renderUrgency(fresh);
           }
@@ -3017,11 +3636,12 @@ const descs = { 'all':'Every drop, every fit.','new':'Fresh ink, just dropped.',
           ? `<button type="button" class="order-item-name order-item-link" data-action="order-open-product" data-pid="${Number(pid)}">${name}</button>`
           : `<span class="order-item-name">${name}</span>`;
         const unit = item.unit != null ? `<span class="order-item-unit">${orderMoney(item.unit)} each</span>` : '';
+        const meta = formatItemOptionMeta(item, { qty: item.qty != null ? item.qty : 1 });
         return `<li class="order-item">
           ${thumb}
           <span class="order-item-main">
             ${label}
-            <span class="order-item-meta">Size ${esc(item.size || '—')} · Qty ${esc(item.qty != null ? item.qty : 1)}</span>
+            <span class="order-item-meta">${meta || ('Size ' + esc(item.size || '—') + ' · Qty ' + esc(item.qty != null ? item.qty : 1))}</span>
             ${unit}
           </span>
           <span class="order-item-total">${orderMoney(item.total)}</span>

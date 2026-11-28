@@ -12,6 +12,7 @@
 // ================================================================
 const productShape = require('./productShape');
 const sizeStock = require('./sizes');
+const productOptions = require('./productOptions');
 
 const CATALOG_PAGE_SIZE = 24;
 
@@ -22,12 +23,18 @@ async function buildPublicProductList(db) {
   const sold = await productShape.getSoldCounts(db);
   const revAgg = await productShape.loadReviewAggregates(db);
   const sizeStockById = await sizeStock.loadAllSizeStock(db);
-  return products.map(p => productShape.shapePublicProduct(p, {
-    size_stock: sizeStockById.get(Number(p.id)) || null,
-    sold_count: sold.get(Number(p.id)) || 0,
-    order_count: sold.get(Number(p.id)) || 0, // unchanged: mirrors sold_count
-    ...productShape.ratingFields(revAgg.get(Number(p.id)))
-  }));
+  const colorSizeStockById = await productOptions.loadAllColorSizeStock(db);
+  return products.map(p => {
+    const pid = Number(p.id);
+    const colorStockOn = Boolean(Number(p.colors_enabled)) && Boolean(Number(p.color_stock_enabled));
+    return productShape.shapePublicProduct(p, {
+      size_stock: sizeStockById.get(pid) || null,
+      color_size_stock: colorStockOn ? (colorSizeStockById.get(pid) || null) : null,
+      sold_count: sold.get(pid) || 0,
+      order_count: sold.get(pid) || 0, // unchanged: mirrors sold_count
+      ...productShape.ratingFields(revAgg.get(pid))
+    });
+  });
 }
 
 // Envelope returned by GET /api/products?page=N&category=<slug> and

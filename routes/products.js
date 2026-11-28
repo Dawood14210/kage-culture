@@ -12,6 +12,7 @@ const { persistImage, removeImage } = require('../utils/helpers');
 const { persistImageVariants, readVariantMap, pruneVariantMap } = require('../utils/imageVariants');
 const categoryCards = require('../utils/categoryCards');
 const sizeStock = require('../utils/sizes');
+const productOptions = require('../utils/productOptions');
 const productShape = require('../utils/productShape');
 const { CATALOG_PAGE_SIZE, buildPublicProductList, catalogEnvelope } = require('../utils/publicCatalog');
 
@@ -33,6 +34,10 @@ function sendPublicProductPayload(res, data) {
 // stored value and the API response predictable (and testable).
 function cleanDetailCopy(value) {
   return String(value ?? '').replace(/\r\n?/g, '\n').trim().slice(0, 2000) || null;
+}
+
+function cleanDescriptionCopy(value) {
+  return String(value ?? '').replace(/\r\n?/g, '\n').slice(0, 2000);
 }
 
 function respondToProductWriteError(err, res) {
@@ -125,8 +130,10 @@ module.exports = function createProductRoutes(db) {
       if (!p) return res.status(404).json({ error: 'Product not found' });
       const sold = await productShape.getSoldCounts(db);
       const revAgg = await productShape.loadReviewAggregates(db);
+      const colorStockOn = Boolean(Number(p.colors_enabled)) && Boolean(Number(p.color_stock_enabled));
       sendPublicProductPayload(res, productShape.shapePublicProduct(p, {
         size_stock: await sizeStock.loadSizeStock(db, p.id),
+        color_size_stock: colorStockOn ? await productOptions.loadColorSizeStock(db, p.id) : null,
         sold_count: sold.get(Number(p.id)) || 0,
         order_count: sold.get(Number(p.id)) || 0, // unchanged: mirrors sold_count
         ...productShape.ratingFields(revAgg.get(Number(p.id)))
@@ -134,10 +141,26 @@ module.exports = function createProductRoutes(db) {
     } catch (err) { console.error('products route failed:', err.message); res.status(500).json({ error: 'Something went wrong. Please try again.' }); }
   });
 
+  // Upload product option image with 400/800/1200 WebP variants (admin only)
+  router.post('/api/products/option-image', requireCsrf, requireAuth, upload.single('image'), async (req, res) => {
+    try {
+      if (!req.file) return res.status(400).json({ error: 'Choose an image file to upload.' });
+      const saved = await persistImageVariants(req.file.buffer, req.file.originalname);
+      res.json({ url: saved.url, variants: saved.variants || null });
+    } catch (err) { respondToProductWriteError(err, res); }
+  });
+
   // POST create product (admin only)
   router.post('/api/products', requireCsrf, requireAuth, upload.fields([{ name: 'front_image', maxCount: 1 }, { name: 'back_image', maxCount: 1 }, { name: 'extra_images', maxCount: config.MAX_EXTRA_IMAGES }]), async (req, res) => {
     try {
-      const { name, category, fit, price, sale_price, description, fabric_care, fit_guide, sizes, in_stock, stock_qty, unit_cost, size_stock } = req.body;
+      const {
+        name, category, fit, price, sale_price, description, fabric_care, fit_guide,
+        sizes, in_stock, stock_qty, unit_cost, size_stock,
+        colors, colors_enabled, colors_required, color_stock_enabled, color_size_stock,
+        designs, designs_enabled, designs_required,
+        custom_size_enabled, custom_size_stock_qty, custom_size_fields,
+        option_image_variants
+      } = req.body;
       const cleanName = String(name || '').trim().slice(0, 120);
       const cleanCategory = String(category || '').trim();
       if (!cleanName || !cleanCategory || price === undefined || price === '' || price === null) return res.status(400).json({ error: 'Name, category, and price are required.' });
@@ -163,13 +186,48 @@ module.exports = function createProductRoutes(db) {
         sizesParsed = sizeStock.parseSizesInput(sizes);
         if (!sizesParsed) return res.status(400).json({ error: 'Invalid sizes format.' });
       }
-      // Per-size stock: when given, it is authoritative and the total is its sum.
-      const sizeStockInput = sizeStock.parseSizeStockInput(size_stock, sizesParsed);
-      if (sizeStockInput.error) return res.status(400).json({ error: sizeStockInput.error });
-      if (sizeStockInput.value) stockQty = sizeStock.totalOf(sizeStockInput.value);
+      // Optional product options: Colors, Designs, Custom Size
+      const colorsInput = productOptions.parseColorsInput(colors);
+      if (colorsInput.error) return res.status(400).json({ error: colorsInput.error });
+      const colorsList = colorsInput.value || [];
+      const colorsEnabled = productOptions.parseBoolFlag(colors_enabled, false);
+      if (colorsEnabled && !colorsList.length) return res.status(400).json({ error: 'Add at least one color, or turn off Colors for this product.' });
+      const colorsRequired = colorsEnabled && productOptions.parseBoolFlag(colors_required, false);
+      const colorStockEnabled = colorsEnabled && productOptions.parseBoolFlag(color_stock_enabled, false);
+
+      const designsInput = productOptions.parseDesignsInput(designs, colorsList);
+      if (designsInput.error) return res.status(400).json({ error: designsInput.error });
+      const designsList = designsInput.value || [];
+      const designsEnabled = productOptions.parseBoolFlag(designs_enabled, false);
+      if (designsEnabled && !designsList.length) return res.status(400).json({ error: 'Add at least one design, or turn off Designs for this product.' });
+      const designsRequired = designsEnabled && productOptions.parseBoolFlag(designs_required, false);
+
+      const customSizeEnabled = productOptions.parseBoolFlag(custom_size_enabled, false);
+      const customStockInput = productOptions.parseCustomSizeStockInput(custom_size_stock_qty);
+      if (customStockInput.error) return res.status(400).json({ error: customStockInput.error });
+      const customSizeStockQty = customStockInput.value !== undefined ? customStockInput.value : null;
+      const customFieldsInput = productOptions.parseCustomSizeFieldsInput(custom_size_fields);
+      if (customFieldsInput.error) return res.status(400).json({ error: customFieldsInput.error });
+      const customFieldsList = customFieldsInput.value || [];
+
+      // Per-(color, size) stock vs per-size stock
+      let colorSizeStockVal = null;
+      let sizeStockVal = null;
+      if (colorStockEnabled) {
+        const cssInput = productOptions.parseColorSizeStockInput(color_size_stock, colorsList, sizesParsed);
+        if (cssInput.error) return res.status(400).json({ error: cssInput.error });
+        colorSizeStockVal = cssInput.value || productOptions.reconcileColorSizeStock(null, colorsList, sizesParsed);
+        stockQty = productOptions.totalOfColorSizeStock(colorSizeStockVal);
+      } else {
+        const sizeStockInput = sizeStock.parseSizeStockInput(size_stock, sizesParsed);
+        if (sizeStockInput.error) return res.status(400).json({ error: sizeStockInput.error });
+        sizeStockVal = sizeStockInput.value;
+        if (sizeStockVal) stockQty = sizeStock.totalOf(sizeStockVal);
+      }
+
       // Persist images only AFTER the body validates, so a 400 never orphans uploads.
       // F7: best-effort 400/800/1200 WebP derivatives; failures keep the original only.
-      const imageVariants = {};
+      const imageVariants = readVariantMap(option_image_variants);
       const frontUpload = req.files?.front_image?.[0] ? await persistImageVariants(req.files.front_image[0].buffer, req.files.front_image[0].originalname) : null;
       const backUpload = req.files?.back_image?.[0] ? await persistImageVariants(req.files.back_image[0].buffer, req.files.back_image[0].originalname) : null;
       const frontImage = frontUpload ? frontUpload.url : null;
@@ -179,7 +237,8 @@ module.exports = function createProductRoutes(db) {
       const extraImages = []; if (req.files?.extra_images) { for (const f of req.files.extra_images) { const saved = await persistImageVariants(f.buffer, f.originalname); extraImages.push(saved.url); if (saved.variants) imageVariants[saved.url] = saved.variants; } }
       const onSale = salePriceVal != null ? 1 : 0;
       const requestedInStock = in_stock !== undefined ? (in_stock === 'true' || in_stock === true ? 1 : 0) : 1;
-      const inStock = stockQty === 0 ? 0 : requestedInStock;
+      const customAvailable = customSizeEnabled && (customSizeStockQty == null || customSizeStockQty > 0);
+      const inStock = (stockQty === 0 && !customAvailable) ? 0 : requestedInStock;
       // Honor an admin-entered unit cost (previously this field was silently
       // discarded on create and replaced with a 55% estimate); estimate only
       // when none was provided.
@@ -188,13 +247,20 @@ module.exports = function createProductRoutes(db) {
       // bloat the row. Empty stays NULL so the storefront can fall back.
       const cleanFabric = cleanDetailCopy(fabric_care);
       const cleanFitGuide = cleanDetailCopy(fit_guide);
-      const result = await db.prepare('INSERT INTO products (name, category, fit, price, sale_price, on_sale, description, fabric_care, fit_guide, sizes, front_image, back_image, extra_images, in_stock, unit_cost, stock_qty, image_variants) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(cleanName, cleanCategory, String(fit || '').trim().slice(0, 60), priceVal, salePriceVal, onSale, String(description || '').slice(0, 2000), cleanFabric, cleanFitGuide, JSON.stringify(sizesParsed), frontImage, backImage, JSON.stringify(extraImages), inStock, estCost, stockQty, JSON.stringify(imageVariants));
+      const result = await db.prepare('INSERT INTO products (name, category, fit, price, sale_price, on_sale, description, fabric_care, fit_guide, sizes, front_image, back_image, extra_images, in_stock, unit_cost, stock_qty, image_variants, colors_json, colors_enabled, colors_required, color_stock_enabled, designs_json, designs_enabled, designs_required, custom_size_enabled, custom_size_stock_qty, custom_size_fields_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(cleanName, cleanCategory, String(fit || '').trim().slice(0, 60), priceVal, salePriceVal, onSale, cleanDescriptionCopy(description), cleanFabric, cleanFitGuide, JSON.stringify(sizesParsed), frontImage, backImage, JSON.stringify(extraImages), inStock, estCost, stockQty, JSON.stringify(imageVariants), JSON.stringify(colorsList), colorsEnabled ? 1 : 0, colorsRequired ? 1 : 0, colorStockEnabled ? 1 : 0, JSON.stringify(designsList), designsEnabled ? 1 : 0, designsRequired ? 1 : 0, customSizeEnabled ? 1 : 0, customSizeStockQty, JSON.stringify(customFieldsList));
       productShape.invalidateProductAggregates();
-      if (sizeStockInput.value) await sizeStock.replaceSizeStock(db, result.lastInsertRowid, sizeStockInput.value);
+      if (colorStockEnabled && colorSizeStockVal) {
+        await productOptions.replaceColorSizeStock(db, result.lastInsertRowid, colorSizeStockVal);
+      } else if (sizeStockVal) {
+        await sizeStock.replaceSizeStock(db, result.lastInsertRowid, sizeStockVal);
+      }
       const product = await db.prepare(`SELECT ${productShape.ADMIN_PRODUCT_SELECT} FROM products WHERE id = ?`).get(result.lastInsertRowid);
       // Admin-only route (requireAuth + requireCsrf): returns the full shape so
       // the panel keeps unit_cost for the edit form and the P&L.
-      res.status(201).json(productShape.shapeAdminProduct(product, { size_stock: await sizeStock.loadSizeStock(db, product.id) }));
+      res.status(201).json(productShape.shapeAdminProduct(product, {
+        size_stock: await sizeStock.loadSizeStock(db, product.id),
+        color_size_stock: await productOptions.loadColorSizeStock(db, product.id)
+      }));
     } catch (err) { respondToProductWriteError(err, res); }
   });
 
@@ -203,7 +269,14 @@ module.exports = function createProductRoutes(db) {
     try {
       const existing = await db.prepare('SELECT * FROM products WHERE id = ?').get(req.params.id);
       if (!existing) return res.status(404).json({ error: 'Product not found' });
-      const { name, category, fit, price, sale_price, description, fabric_care, fit_guide, sizes, in_stock, unit_cost, stock_qty, remove_front, remove_back, remove_extra, size_stock } = req.body;
+      const {
+        name, category, fit, price, sale_price, description, fabric_care, fit_guide,
+        sizes, in_stock, unit_cost, stock_qty, remove_front, remove_back, remove_extra, size_stock,
+        colors, colors_enabled, colors_required, color_stock_enabled, color_size_stock,
+        designs, designs_enabled, designs_required,
+        custom_size_enabled, custom_size_stock_qty, custom_size_fields,
+        option_image_variants
+      } = req.body;
       // Optional JSON array of existing extra-image URLs to delete (the admin
       // form sends it when a gallery photo is removed while editing).
       let removeExtraUrls = [];
@@ -221,7 +294,7 @@ module.exports = function createProductRoutes(db) {
         finalCategory = proposed;
       }
       const finalFit = fit !== undefined && fit !== null ? String(fit).trim().slice(0, 60) : existing.fit;
-      const finalDesc = description !== undefined && description !== null ? String(description).slice(0, 2000) : existing.description;
+      const finalDesc = description !== undefined && description !== null ? cleanDescriptionCopy(description) : existing.description;
       // Undefined keeps what is stored; an explicit empty string clears it
       // (which restores the storefront's generic tab copy).
       const finalFabric = fabric_care !== undefined && fabric_care !== null ? cleanDetailCopy(fabric_care) : existing.fabric_care;
@@ -255,28 +328,86 @@ module.exports = function createProductRoutes(db) {
       } else {
         sizesParsed = sizeStock.parseSizeColumn(existing.sizes);
       }
+
+      // Optional product options: Colors, Designs, Custom Size (preserve existing when omitted)
+      const existingColors = productOptions.parseColorsColumn(existing.colors_json);
+      const colorsInput = productOptions.parseColorsInput(colors);
+      if (colorsInput.error) return res.status(400).json({ error: colorsInput.error });
+      const finalColors = colorsInput.value !== undefined ? colorsInput.value : existingColors;
+      const finalColorsEnabled = colors_enabled !== undefined
+        ? productOptions.parseBoolFlag(colors_enabled, false)
+        : Boolean(Number(existing.colors_enabled));
+      if (finalColorsEnabled && !finalColors.length) {
+        return res.status(400).json({ error: 'Add at least one color, or turn off Colors for this product.' });
+      }
+      const finalColorsRequired = finalColorsEnabled && (colors_required !== undefined
+        ? productOptions.parseBoolFlag(colors_required, false)
+        : Boolean(Number(existing.colors_required)));
+      const finalColorStockEnabled = finalColorsEnabled && (color_stock_enabled !== undefined
+        ? productOptions.parseBoolFlag(color_stock_enabled, false)
+        : Boolean(Number(existing.color_stock_enabled)));
+
+      const existingDesigns = productOptions.parseDesignsColumn(existing.designs_json);
+      const designsInput = productOptions.parseDesignsInput(designs, finalColors);
+      if (designsInput.error) return res.status(400).json({ error: designsInput.error });
+      const finalDesigns = designsInput.value !== undefined ? designsInput.value : existingDesigns;
+      const finalDesignsEnabled = designs_enabled !== undefined
+        ? productOptions.parseBoolFlag(designs_enabled, false)
+        : Boolean(Number(existing.designs_enabled));
+      if (finalDesignsEnabled && !finalDesigns.length) {
+        return res.status(400).json({ error: 'Add at least one design, or turn off Designs for this product.' });
+      }
+      const finalDesignsRequired = finalDesignsEnabled && (designs_required !== undefined
+        ? productOptions.parseBoolFlag(designs_required, false)
+        : Boolean(Number(existing.designs_required)));
+
+      const finalCustomSizeEnabled = custom_size_enabled !== undefined
+        ? productOptions.parseBoolFlag(custom_size_enabled, false)
+        : Boolean(Number(existing.custom_size_enabled));
+      const customStockInput = productOptions.parseCustomSizeStockInput(custom_size_stock_qty);
+      if (customStockInput.error) return res.status(400).json({ error: customStockInput.error });
+      const finalCustomSizeStockQty = customStockInput.value !== undefined
+        ? customStockInput.value
+        : (existing.custom_size_stock_qty != null && existing.custom_size_stock_qty !== '' ? Number(existing.custom_size_stock_qty) : null);
+      const existingCustomFields = productOptions.parseCustomSizeFieldsColumn(existing.custom_size_fields_json);
+      const customFieldsInput = productOptions.parseCustomSizeFieldsInput(custom_size_fields);
+      if (customFieldsInput.error) return res.status(400).json({ error: customFieldsInput.error });
+      const finalCustomFields = customFieldsInput.value !== undefined ? customFieldsInput.value : existingCustomFields;
+
       // Stock plan for this save:
+      //  * color_stock_enabled    -> replace/reconcile per-(color, size) rows
       //  * size_stock given       -> replace each size's quantity (every size required)
       //  * already tracked per size -> keep each kept size's quantity, new sizes start at 0
       //  * otherwise               -> legacy shared pool (finalStockQty above)
+      const existingColorStock = await productOptions.loadColorSizeStock(db, existing.id);
       const existingSizeStock = await sizeStock.loadSizeStock(db, existing.id);
-      const sizeStockInput = sizeStock.parseSizeStockInput(size_stock, sizesParsed);
-      if (sizeStockInput.error) return res.status(400).json({ error: sizeStockInput.error });
-      let nextSizeStock = sizeStockInput.value;
-      if (!nextSizeStock && existingSizeStock) {
-        if (stock_qty !== undefined && stock_qty !== '' && stock_qty !== null) return res.status(400).json({ error: 'This product tracks stock per size. Enter a quantity for each size.' });
-        nextSizeStock = sizeStock.reconcileSizeStock(existingSizeStock, sizesParsed);
+      let nextColorSizeStock = null;
+      let nextSizeStock = null;
+      if (finalColorStockEnabled) {
+        const cssInput = productOptions.parseColorSizeStockInput(color_size_stock, finalColors, sizesParsed);
+        if (cssInput.error) return res.status(400).json({ error: cssInput.error });
+        nextColorSizeStock = cssInput.value || productOptions.reconcileColorSizeStock(existingColorStock, finalColors, sizesParsed);
+        finalStockQty = productOptions.totalOfColorSizeStock(nextColorSizeStock);
+      } else {
+        const sizeStockInput = sizeStock.parseSizeStockInput(size_stock, sizesParsed);
+        if (sizeStockInput.error) return res.status(400).json({ error: sizeStockInput.error });
+        nextSizeStock = sizeStockInput.value;
+        if (!nextSizeStock && existingSizeStock) {
+          if (stock_qty !== undefined && stock_qty !== '' && stock_qty !== null) return res.status(400).json({ error: 'This product tracks stock per size. Enter a quantity for each size.' });
+          nextSizeStock = sizeStock.reconcileSizeStock(existingSizeStock, sizesParsed);
+        }
+        if (nextSizeStock) finalStockQty = sizeStock.totalOf(nextSizeStock);
       }
-      if (nextSizeStock) finalStockQty = sizeStock.totalOf(nextSizeStock);
+      const customAvailable = finalCustomSizeEnabled && (finalCustomSizeStockQty == null || finalCustomSizeStockQty > 0);
       // Restocking a depleted product through the edit form must clear the
       // automatic sold-out flag. Preserve a manual pause when existing stock
       // was positive, and always honor an explicit in_stock choice.
       if (in_stock === undefined && existing.stock_qty != null && Number(existing.stock_qty) <= 0
-          && finalStockQty > 0) finalInStock = 1;
+          && (finalStockQty > 0 || customAvailable)) finalInStock = 1;
       let frontImage = existing.front_image ?? null; let backImage = existing.back_image ?? null;
       // F7: merge the existing variant map with any freshly generated ones;
       // drop entries whose original went away.
-      const imageVariants = readVariantMap(existing.image_variants);
+      const imageVariants = Object.assign(readVariantMap(existing.image_variants), readVariantMap(option_image_variants));
       if (req.files?.front_image?.[0]) { const saved = await persistImageVariants(req.files.front_image[0].buffer, req.files.front_image[0].originalname); if (existing.front_image) { await removeImage(existing.front_image); pruneVariantMap(imageVariants, [existing.front_image]); } frontImage = saved.url; if (saved.variants) imageVariants[frontImage] = saved.variants; } else if (remove_front === 'true') { if (existing.front_image) { await removeImage(existing.front_image); pruneVariantMap(imageVariants, [existing.front_image]); } frontImage = null; }
       if (req.files?.back_image?.[0]) { const saved = await persistImageVariants(req.files.back_image[0].buffer, req.files.back_image[0].originalname); if (existing.back_image) { await removeImage(existing.back_image); pruneVariantMap(imageVariants, [existing.back_image]); } backImage = saved.url; if (saved.variants) imageVariants[backImage] = saved.variants; } else if (remove_back === 'true') { if (existing.back_image) { await removeImage(existing.back_image); pruneVariantMap(imageVariants, [existing.back_image]); } backImage = null; }
       let extraImages = []; try { extraImages = JSON.parse(existing.extra_images || '[]'); } catch (e) { extraImages = []; }
@@ -295,12 +426,33 @@ module.exports = function createProductRoutes(db) {
       }
       if (req.files?.extra_images) { for (const f of req.files.extra_images) { const saved = await persistImageVariants(f.buffer, f.originalname); extraImages.push(saved.url); if (saved.variants) imageVariants[saved.url] = saved.variants; } }
       for (const url of removedExtras) { try { await removeImage(url); } catch (err) { console.error('extra image cleanup failed:', err && err.message ? err.message : err); } }
+
+      // Prune variant map entries for any option images removed on this save
+      const oldOptionUrls = productOptions.collectOptionImageUrls(existingColors, existingDesigns);
+      const newOptionUrls = productOptions.collectOptionImageUrls(finalColors, finalDesigns);
+      const keptProductUrls = new Set([frontImage, backImage, ...extraImages, ...newOptionUrls].filter(Boolean));
+      const removedOptionUrls = [...oldOptionUrls].filter(u => !keptProductUrls.has(u));
+      if (removedOptionUrls.length) {
+        pruneVariantMap(imageVariants, removedOptionUrls);
+        for (const url of removedOptionUrls) {
+          try { await removeImage(url); } catch (err) { console.error('option image cleanup failed:', err && err.message ? err.message : err); }
+        }
+      }
+
       const now = new Date().toISOString().replace('T', ' ').slice(0, 19);
-      await db.prepare('UPDATE products SET name=?, category=?, fit=?, price=?, sale_price=?, on_sale=?, description=?, fabric_care=?, fit_guide=?, sizes=?, front_image=?, back_image=?, extra_images=?, in_stock=?, unit_cost=?, stock_qty=?, image_variants=?, updated_at=? WHERE id=?').run(finalName, finalCategory, finalFit, finalPrice, salePriceVal, onSale, finalDesc, finalFabric, finalFitGuide, JSON.stringify(sizesParsed), frontImage, backImage, JSON.stringify(extraImages), finalStockQty === 0 ? 0 : finalInStock, finalUnitCost, finalStockQty, JSON.stringify(imageVariants), now, req.params.id);
-      if (nextSizeStock) await sizeStock.replaceSizeStock(db, existing.id, nextSizeStock);
+      await db.prepare('UPDATE products SET name=?, category=?, fit=?, price=?, sale_price=?, on_sale=?, description=?, fabric_care=?, fit_guide=?, sizes=?, front_image=?, back_image=?, extra_images=?, in_stock=?, unit_cost=?, stock_qty=?, image_variants=?, colors_json=?, colors_enabled=?, colors_required=?, color_stock_enabled=?, designs_json=?, designs_enabled=?, designs_required=?, custom_size_enabled=?, custom_size_stock_qty=?, custom_size_fields_json=?, updated_at=? WHERE id=?').run(finalName, finalCategory, finalFit, finalPrice, salePriceVal, onSale, finalDesc, finalFabric, finalFitGuide, JSON.stringify(sizesParsed), frontImage, backImage, JSON.stringify(extraImages), (finalStockQty === 0 && !customAvailable) ? 0 : finalInStock, finalUnitCost, finalStockQty, JSON.stringify(imageVariants), JSON.stringify(finalColors), finalColorsEnabled ? 1 : 0, finalColorsRequired ? 1 : 0, finalColorStockEnabled ? 1 : 0, JSON.stringify(finalDesigns), finalDesignsEnabled ? 1 : 0, finalDesignsRequired ? 1 : 0, finalCustomSizeEnabled ? 1 : 0, finalCustomSizeStockQty, JSON.stringify(finalCustomFields), now, req.params.id);
+      if (finalColorStockEnabled && nextColorSizeStock) {
+        await productOptions.replaceColorSizeStock(db, existing.id, nextColorSizeStock);
+      } else {
+        if (existingColorStock) await productOptions.clearColorSizeStock(db, existing.id);
+        if (nextSizeStock) await sizeStock.replaceSizeStock(db, existing.id, nextSizeStock);
+      }
       productShape.invalidateProductAggregates();
       const updated = await db.prepare(`SELECT ${productShape.ADMIN_PRODUCT_SELECT} FROM products WHERE id = ?`).get(req.params.id);
-      res.json(productShape.shapeAdminProduct(updated, { size_stock: await sizeStock.loadSizeStock(db, existing.id) }));
+      res.json(productShape.shapeAdminProduct(updated, {
+        size_stock: await sizeStock.loadSizeStock(db, existing.id),
+        color_size_stock: await productOptions.loadColorSizeStock(db, existing.id)
+      }));
     } catch (err) { respondToProductWriteError(err, res); }
   });
 
@@ -324,6 +476,7 @@ module.exports = function createProductRoutes(db) {
       const deletedIds = [];
       for (const product of productsToDelete) {
         await db.prepare('DELETE FROM product_size_stock WHERE product_id = ?').run(product.id);
+        await db.prepare('DELETE FROM product_color_size_stock WHERE product_id = ?').run(product.id);
         const result = await db.prepare('DELETE FROM products WHERE id = ?').run(product.id);
         if (result && result.changes != null && Number(result.changes) === 0) continue;
         deletedIds.push(Number(product.id));
@@ -341,6 +494,11 @@ module.exports = function createProductRoutes(db) {
           const extras = JSON.parse(product.extra_images || '[]');
           if (Array.isArray(extras)) extras.forEach(image => { if (image) imagesToClean.add(image); });
         } catch (_) {}
+        const optUrls = productOptions.collectOptionImageUrls(
+          productOptions.parseColorsColumn(product.colors_json),
+          productOptions.parseDesignsColumn(product.designs_json)
+        );
+        for (const u of optUrls) imagesToClean.add(u);
       }
       for (const image of imagesToClean) {
         try { await removeImage(image); }
@@ -363,7 +521,15 @@ module.exports = function createProductRoutes(db) {
       if (existing.front_image) await removeImage(existing.front_image); if (existing.back_image) await removeImage(existing.back_image);
       let extraImages = []; try { extraImages = JSON.parse(existing.extra_images || '[]'); } catch (e) { extraImages = []; }
       for (const img of extraImages) await removeImage(img);
+      const optUrls = productOptions.collectOptionImageUrls(
+        productOptions.parseColorsColumn(existing.colors_json),
+        productOptions.parseDesignsColumn(existing.designs_json)
+      );
+      for (const img of optUrls) {
+        try { await removeImage(img); } catch (_) {}
+      }
       await db.prepare('DELETE FROM product_size_stock WHERE product_id = ?').run(req.params.id);
+      await db.prepare('DELETE FROM product_color_size_stock WHERE product_id = ?').run(req.params.id);
       await db.prepare('DELETE FROM products WHERE id = ?').run(req.params.id);
       productShape.invalidateProductAggregates();
       res.json({ success: true });
@@ -376,7 +542,8 @@ module.exports = function createProductRoutes(db) {
       const existing = await db.prepare('SELECT * FROM products WHERE id = ?').get(req.params.id);
       if (!existing) return res.status(404).json({ error: 'Product not found' });
       const newStock = existing.in_stock ? 0 : 1;
-      if (newStock && existing.stock_qty != null && Number(existing.stock_qty) <= 0) return res.status(400).json({ error: 'Restock this product before marking it in stock.' });
+      const customAvail = Boolean(Number(existing.custom_size_enabled)) && (existing.custom_size_stock_qty == null || Number(existing.custom_size_stock_qty) > 0);
+      if (newStock && existing.stock_qty != null && Number(existing.stock_qty) <= 0 && !customAvail) return res.status(400).json({ error: 'Restock this product before marking it in stock.' });
       await db.prepare('UPDATE products SET in_stock = ? WHERE id = ?').run(newStock, req.params.id);
       productShape.invalidateProductAggregates();
       res.json({ success: true, in_stock: Boolean(newStock) });
@@ -393,6 +560,9 @@ module.exports = function createProductRoutes(db) {
       const parsedQty = Number(stock_qty);
       if (stock_qty == null || stock_qty === '' || !Number.isSafeInteger(parsedQty) || parsedQty < 0) return res.status(400).json({ error: 'Stock quantity must be a non-negative whole number.' });
       const qty = parsedQty;
+      if (Boolean(Number(existing.colors_enabled)) && Boolean(Number(existing.color_stock_enabled))) {
+        return res.status(400).json({ error: 'This product tracks stock per color and size. Edit the product to update each color.' });
+      }
       const perSize = await sizeStock.loadSizeStock(db, id);
       if (perSize) {
         // A single total cannot be split across several sizes; those are edited per size.

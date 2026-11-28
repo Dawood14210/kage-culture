@@ -92,8 +92,10 @@ async function syncProductStock(db, productId) {
   const rows = await db.prepare('SELECT stock_qty FROM product_size_stock WHERE product_id = ?').all(productId);
   if (!rows || !rows.length) return null;
   const total = rows.reduce((sum, r) => sum + (Number(r.stock_qty) || 0), 0);
+  const p = await db.prepare('SELECT custom_size_enabled, custom_size_stock_qty FROM products WHERE id = ?').get(productId);
+  const customAvailable = p && Number(p.custom_size_enabled) === 1 && (p.custom_size_stock_qty == null || Number(p.custom_size_stock_qty) > 0);
   await db.prepare('UPDATE products SET stock_qty = ? WHERE id = ?').run(total, productId);
-  if (total <= 0) await db.prepare('UPDATE products SET in_stock = 0 WHERE id = ?').run(productId);
+  if (total <= 0 && !customAvailable) await db.prepare('UPDATE products SET in_stock = 0 WHERE id = ?').run(productId);
   return total;
 }
 

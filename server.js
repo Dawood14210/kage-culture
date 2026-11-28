@@ -19,6 +19,7 @@ const { CATALOG_PAGE_SIZE, buildPublicProductList, catalogEnvelope } = require('
 const productShape = require('./utils/productShape');
 const sizeStock = require('./utils/sizes');
 const demoProducts = require('./utils/demoProducts');
+const { getReviewSettings } = require('./utils/reviewSettings');
 
 // Lazy-loaded heavy modules (loaded on first use, not on every cold start)
 let helmet, compression, cookieSession, multer;
@@ -429,6 +430,8 @@ function schemaDate(value) {
 
 async function loadApprovedReviewSchema(productId) {
   try {
+    const settings = await getReviewSettings(db);
+    if (!settings.reviews_enabled) return null;
     const [ratingRows, reviewRows] = await Promise.all([
       db.prepare('SELECT rating FROM reviews WHERE product_id = ? AND status = ?').all(productId, 'approved'),
       db.prepare('SELECT id, customer_name, rating, comment, created_at FROM reviews WHERE product_id = ? AND status = ? ORDER BY id DESC LIMIT ?')
@@ -1032,6 +1035,8 @@ app.use((req, res, next) => {
       res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=10, stale-while-revalidate=30, must-revalidate');
     } else if (req.path === '/api/reviews') {
       res.setHeader('Cache-Control', 'public, max-age=120, s-maxage=120');
+    } else if (req.path === '/api/reviews/settings') {
+      res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=10, stale-while-revalidate=30, must-revalidate');
     }
   }
   next();

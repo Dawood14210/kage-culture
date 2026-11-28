@@ -65,7 +65,12 @@ const EXPECTED_INDEXES = [
 
 // Columns the migrations must add to a legacy database.
 const EXPECTED_COLUMNS = {
-  products: ['unit_cost', 'drop', 'image_variants'],
+  products: [
+    'unit_cost', 'drop', 'image_variants',
+    'colors_json', 'colors_enabled', 'colors_required', 'color_stock_enabled',
+    'designs_json', 'designs_enabled', 'designs_required',
+    'custom_size_enabled', 'custom_size_stock_qty', 'custom_size_fields_json'
+  ],
   orders: ['payment_ref', 'payment_verified', 'cod_confirmed', 'shipping_pending', 'customer_id'],
   customers: ['email_verified'],
   reviews: ['viewer_token'],

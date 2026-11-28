@@ -440,6 +440,86 @@
                 </div>
               </div>
             </div>
+
+            <!-- Optional product options: Colors, Designs, Custom Size -->
+            <div class="full-width opt-admin-section" id="adminColorsSection">
+              <div class="opt-admin-header">
+                <div>
+                  <h4 class="opt-admin-title">Colors <span class="opt-badge-optional">Optional</span></h4>
+                  <p class="field-note">Show round color swatches on the product page. Each color can optionally use its own photos.</p>
+                </div>
+                <label class="opt-toggle-label">
+                  <input type="checkbox" id="prodColorsEnabled" />
+                  <span>Show Colors on Storefront</span>
+                </label>
+              </div>
+              <div id="adminColorsBody" class="opt-admin-body" hidden>
+                <div class="opt-flags-row">
+                  <label class="opt-check-label">
+                    <input type="checkbox" id="prodColorsRequired" />
+                    <span>Require customer to pick a color</span>
+                  </label>
+                  <label class="opt-check-label">
+                    <input type="checkbox" id="prodColorStockEnabled" />
+                    <span>Track stock per (color, size)</span>
+                  </label>
+                </div>
+                <div id="adminColorsList" class="opt-card-list"></div>
+                <button type="button" class="btn-secondary btn-sm" data-action="add-color-option">+ Add Color</button>
+                <div id="adminColorStockBlock" class="opt-subpanel" hidden>
+                  <label class="opt-subpanel-title">Stock per Color &amp; Size (units)</label>
+                  <div id="adminColorStockGrid" class="color-stock-matrix"></div>
+                  <p class="field-note">Overrides standard Stock per Size while enabled.</p>
+                </div>
+              </div>
+            </div>
+
+            <div class="full-width opt-admin-section" id="adminDesignsSection">
+              <div class="opt-admin-header">
+                <div>
+                  <h4 class="opt-admin-title">Designs <span class="opt-badge-optional">Optional</span></h4>
+                  <p class="field-note">Let customers switch artwork/print designs on the same product, each with its own gallery.</p>
+                </div>
+                <label class="opt-toggle-label">
+                  <input type="checkbox" id="prodDesignsEnabled" />
+                  <span>Show Designs on Storefront</span>
+                </label>
+              </div>
+              <div id="adminDesignsBody" class="opt-admin-body" hidden>
+                <div class="opt-flags-row">
+                  <label class="opt-check-label">
+                    <input type="checkbox" id="prodDesignsRequired" />
+                    <span>Require customer to pick a design</span>
+                  </label>
+                </div>
+                <div id="adminDesignsList" class="opt-card-list"></div>
+                <button type="button" class="btn-secondary btn-sm" data-action="add-design-option">+ Add Design</button>
+                <p class="field-note">Image priority when both a color and design are selected: Design+Color override (if added) → Design photos → Color photos → Base product photos.</p>
+              </div>
+            </div>
+
+            <div class="full-width opt-admin-section" id="adminCustomSizeSection">
+              <div class="opt-admin-header">
+                <div>
+                  <h4 class="opt-admin-title">Custom Size <span class="opt-badge-optional">Optional</span></h4>
+                  <p class="field-note">Adds a "Custom size" button next to standard sizes (made to order at the same product price).</p>
+                </div>
+                <label class="opt-toggle-label">
+                  <input type="checkbox" id="prodCustomSizeEnabled" />
+                  <span>Enable Custom Size</span>
+                </label>
+              </div>
+              <div id="adminCustomSizeBody" class="opt-admin-body" hidden>
+                <div class="opt-custom-stock-row">
+                  <label for="prodCustomSizeStock">Custom-size slot limit (optional)</label>
+                  <input type="number" id="prodCustomSizeStock" min="0" step="1" inputmode="numeric" placeholder="Leave empty for unlimited made-to-order" />
+                  <small class="hint">Custom-sized orders never deduct from S/M/L/XL/XXL inventory.</small>
+                </div>
+                <label class="opt-subpanel-title">Measurement Fields</label>
+                <div id="adminCustomFieldsList" class="opt-card-list"></div>
+                <button type="button" class="btn-secondary btn-sm" data-action="add-custom-field">+ Add Measurement Field</button>
+              </div>
+            </div>
           </div>
 
           <div class="form-actions">
@@ -500,6 +580,24 @@
 
       <!-- Reviews tab -->
       <div class="tab-content" id="tab-reviews">
+        <div class="opt-admin-section review-settings-card" id="adminReviewSettingsCard">
+          <div class="opt-admin-header">
+            <div>
+              <h4 class="opt-admin-title">Review Settings</h4>
+              <p class="field-note">Control whether customer reviews are shown on the storefront and whether reviewers need a delivered order.</p>
+            </div>
+          </div>
+          <div class="opt-flags-row review-settings-toggles">
+            <label class="opt-toggle-label">
+              <input type="checkbox" id="reviewsEnabledToggle" data-change="review-setting" checked />
+              <span>Enable customer reviews on storefront</span>
+            </label>
+            <label class="opt-check-label" id="reviewsRequireOrderWrap">
+              <input type="checkbox" id="reviewsRequireOrderToggle" data-change="review-setting" checked />
+              <span>Require a verified delivered order to leave a review</span>
+            </label>
+          </div>
+        </div>
         <div class="reviews-head-row">
           <div class="reports-title">Review Moderation</div>
           <div class="reviews-toolbar">
@@ -564,6 +662,20 @@
         <section class="settings-section">
           <h3 class="settings-title">Settings</h3>
           <p class="settings-lead">Shop-wide controls. Destructive actions are deliberate: nothing here runs automatically.</p>
+          <div class="settings-card">
+            <h4>Customer reviews</h4>
+            <p>Choose whether product reviews appear on the storefront and whether shoppers must verify a delivered order before submitting a review.</p>
+            <div class="opt-flags-row review-settings-toggles">
+              <label class="opt-toggle-label">
+                <input type="checkbox" id="settingsReviewsEnabled" data-change="review-setting" checked />
+                <span>Enable customer reviews on storefront</span>
+              </label>
+              <label class="opt-check-label" id="settingsReviewsRequireOrderWrap">
+                <input type="checkbox" id="settingsReviewsRequireOrder" data-change="review-setting" checked />
+                <span>Require a verified delivered order to leave a review</span>
+              </label>
+            </div>
+          </div>
           <div class="settings-card">
             <h4>Admin accounts</h4>
             <p>Add another admin account without removing existing ones. Every admin password must be at least 14 characters.</p>

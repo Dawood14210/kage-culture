@@ -7,6 +7,7 @@ const config = require('../config');
 const { requireCsrf } = require('../middleware/csrf');
 const { requireAuth } = require('../middleware/auth');
 const productShape = require('../utils/productShape');
+const { getReviewSettings, updateReviewSettings } = require('../utils/reviewSettings');
 
 // Reviews strictly above this rating skip moderation and publish immediately.
 // Ratings are integers 1–5, so > 3.5 means 4- and 5-star reviews auto-approve.
@@ -23,33 +24,89 @@ module.exports = function createReviewRoutes(db) {
   const router = express.Router();
   const normPhone = (s) => String(s || '').replace(/\D/g, '').slice(-10);
 
+  // GET public review settings (no Set-Cookie: shared-cacheable with short TTL)
+  router.get('/api/reviews/settings', async (req, res) => {
+    try {
+      const settings = await getReviewSettings(db);
+      res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=10, stale-while-revalidate=30, must-revalidate');
+      res.json(settings);
+    } catch (err) {
+      console.error('review settings read failed:', err.message);
+      res.status(500).json({ error: 'Something went wrong. Please try again.' });
+    }
+  });
+
+  // GET / PATCH admin review settings
+  router.get('/api/admin/review-settings', requireAuth, async (req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(await getReviewSettings(db));
+    } catch (err) {
+      console.error('admin review settings read failed:', err.message);
+      res.status(500).json({ error: 'Something went wrong. Please try again.' });
+    }
+  });
+
+  router.patch('/api/admin/review-settings', requireCsrf, requireAuth, async (req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      const next = await updateReviewSettings(db, req.body || {});
+      productShape.invalidateProductAggregates();
+      res.json(next);
+    } catch (err) {
+      if (err && err.status === 400) return res.status(400).json({ error: err.message });
+      console.error('admin review settings update failed:', err.message);
+      res.status(500).json({ error: 'Something went wrong. Please try again.' });
+    }
+  });
+
   // POST submit review (public)
   router.post('/api/reviews', requireCsrf, async (req, res) => {
     try {
+      const settings = await getReviewSettings(db);
+      if (!settings.reviews_enabled) {
+        return res.status(403).json({ error: 'Customer reviews are currently disabled.' });
+      }
       const { product_id, order_number, phone, rating, comment, name } = req.body;
       const pid = parseInt(product_id, 10); const rf = parseFloat(rating); const r = Math.round(rf);
       if (!pid || isNaN(pid)) return res.status(400).json({ error: 'Invalid product.' });
       if (isNaN(rf) || r < 1 || r > 5) return res.status(400).json({ error: 'Please select a rating from 1 to 5 stars.' });
-      const num = String(order_number || '').trim().toUpperCase(); const ph = String(phone || '').trim();
-      if (!num || !ph) return res.status(400).json({ error: 'Order number and phone are required to verify your purchase.' });
-      const order = await db.prepare('SELECT * FROM orders WHERE order_number = ?').get(num);
-      if (!order || normPhone(order.phone) !== normPhone(ph)) return res.status(404).json({ error: "We couldn't find an order matching that number and phone." });
-      if (order.status !== 'delivered') return res.status(403).json({ error: 'Reviews unlock once your order is delivered. Current status: ' + order.status + '.' });
-      let items = []; try { items = JSON.parse(order.items_json || '[]'); } catch (e) { items = []; }
-      if (!items.some(i => String(i.id) === String(pid))) return res.status(403).json({ error: "That product wasn't part of this order." });
-      const dup = await db.prepare('SELECT id FROM reviews WHERE order_number = ? AND product_id = ?').get(num, pid);
-      if (dup) return res.status(409).json({ error: 'You have already reviewed this product.' });
-      const cleanComment = String(comment || '').trim().slice(0, 1000); const customerName = String(name || '').trim().slice(0, 60) || 'Verified Buyer';
+      const prodExists = await db.prepare('SELECT id FROM products WHERE id = ?').get(pid);
+      if (!prodExists) return res.status(404).json({ error: 'Product not found.' });
+
+      const num = String(order_number || '').trim().toUpperCase();
+      const ph = String(phone || '').trim();
+      let verifiedOrderNumber = '';
+
+      if (settings.reviews_require_order || num || ph) {
+        if (!num || !ph) return res.status(400).json({ error: 'Order number and phone are required to verify your purchase.' });
+        const order = await db.prepare('SELECT * FROM orders WHERE order_number = ?').get(num);
+        if (!order || normPhone(order.phone) !== normPhone(ph)) return res.status(404).json({ error: "We couldn't find an order matching that number and phone." });
+        if (order.status !== 'delivered') return res.status(403).json({ error: 'Reviews unlock once your order is delivered. Current status: ' + order.status + '.' });
+        let items = []; try { items = JSON.parse(order.items_json || '[]'); } catch (e) { items = []; }
+        if (!items.some(i => String(i.id) === String(pid))) return res.status(403).json({ error: "That product wasn't part of this order." });
+        const dup = await db.prepare('SELECT id FROM reviews WHERE order_number = ? AND product_id = ?').get(num, pid);
+        if (dup) return res.status(409).json({ error: 'You have already reviewed this product.' });
+        verifiedOrderNumber = num;
+      }
+
+      const cleanComment = String(comment || '').trim().slice(0, 1000);
+      const fallbackName = verifiedOrderNumber ? 'Verified Buyer' : 'Customer';
+      const customerName = String(name || '').trim().slice(0, 60) || fallbackName;
       const now = new Date().toISOString().replace('T', ' ').slice(0, 19);
       // Keep the browser's existing viewer token if it sent a sane one;
       // otherwise mint a fresh one so the submitter can see their own
       // pending review immediately on this device.
       const viewerToken = sanitizeViewerToken(req.body.viewer_token) || crypto.randomBytes(24).toString('hex');
+      if (!verifiedOrderNumber && viewerToken) {
+        const dupOpen = await db.prepare("SELECT id FROM reviews WHERE product_id = ? AND viewer_token = ? AND order_number = '' AND status != ?").get(pid, viewerToken, 'rejected');
+        if (dupOpen) return res.status(409).json({ error: 'You have already reviewed this product.' });
+      }
       // 4- and 5-star reviews (> 3.5) publish without moderation; anything
       // lower waits for admin approval but is still visible to its author.
       const autoApproved = rf > AUTO_APPROVE_ABOVE;
       const status = autoApproved ? 'approved' : 'pending';
-      await db.prepare('INSERT INTO reviews (product_id, order_number, customer_name, rating, comment, status, viewer_token, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(pid, num, customerName, r, cleanComment, status, viewerToken, now);
+      await db.prepare('INSERT INTO reviews (product_id, order_number, customer_name, rating, comment, status, viewer_token, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(pid, verifiedOrderNumber, customerName, r, cleanComment, status, viewerToken, now);
       productShape.invalidateProductAggregates();
       res.status(201).json({
         success: true,
@@ -66,6 +123,7 @@ module.exports = function createReviewRoutes(db) {
   // so it appears for them immediately (rejected reviews never surface).
   router.get('/api/reviews', async (req, res) => {
     try {
+      const settings = await getReviewSettings(db);
       const pid = parseInt(req.query.product_id, 10);
       const headerToken = req.get('X-Viewer-Token');
       const legacyQueryToken = typeof req.query.viewer_token === 'string' ? req.query.viewer_token : '';
@@ -73,7 +131,7 @@ module.exports = function createReviewRoutes(db) {
       // header so capability tokens do not leak into browser/proxy URL logs.
       const rawViewerToken = headerToken || legacyQueryToken;
       if (rawViewerToken) res.setHeader('Cache-Control', 'private');
-      if (!pid || isNaN(pid)) return res.json([]);
+      if (!settings.reviews_enabled || !pid || isNaN(pid)) return res.json([]);
       const viewer = sanitizeViewerToken(rawViewerToken);
       const rows = await db.prepare('SELECT id, customer_name, rating, comment, created_at, status, viewer_token FROM reviews WHERE product_id = ? AND status != ?').all(pid, 'rejected');
       const visible = rows.filter(rv => rv.status === 'approved' || (rv.status === 'pending' && viewer && rv.viewer_token === viewer));
@@ -95,6 +153,11 @@ module.exports = function createReviewRoutes(db) {
   // stays hidden. Cache mirrors the other public review read.
   router.get('/api/reviews/featured', async (req, res) => {
     try {
+      const settings = await getReviewSettings(db);
+      if (!settings.reviews_enabled) {
+        res.setHeader('Cache-Control', 'public, max-age=120, s-maxage=120');
+        return res.json([]);
+      }
       const rows = await db.prepare(
         `SELECT r.id, r.customer_name, r.rating, r.comment, r.created_at, r.product_id, p.name AS product_name
            FROM reviews r JOIN products p ON p.id = r.product_id
