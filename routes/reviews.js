@@ -7,7 +7,7 @@ const config = require('../config');
 const { requireCsrf } = require('../middleware/csrf');
 const { requireAuth } = require('../middleware/auth');
 const productShape = require('../utils/productShape');
-const { getReviewSettings, updateReviewSettings } = require('../utils/reviewSettings');
+const { getReviewSettings, publicReviewSettings, updateReviewSettings } = require('../utils/reviewSettings');
 
 // Reviews strictly above this rating skip moderation and publish immediately.
 // Ratings are integers 1–5, so > 3.5 means 4- and 5-star reviews auto-approve.
@@ -29,7 +29,9 @@ module.exports = function createReviewRoutes(db) {
     try {
       const settings = await getReviewSettings(db);
       res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=10, stale-while-revalidate=30, must-revalidate');
-      res.json(settings);
+      // Deliberately the two-key storefront contract only: the delivered
+      // review-invitation flag is an admin/mail concern.
+      res.json(publicReviewSettings(settings));
     } catch (err) {
       console.error('review settings read failed:', err.message);
       res.status(500).json({ error: 'Something went wrong. Please try again.' });

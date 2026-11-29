@@ -2697,3 +2697,155 @@ inventory completely unchanged when options are disabled.
   `tests/e2e.test.js`, `tests/frontend.test.js` (87 scenarios), and
   `tests/a11y.test.js` (storefront + admin light/dark contrast & focus rings).
 
+## 2026-11-29 — delivered-order review invites + durable order deletion (owner request)
+
+Two owner tasks, done in order with the full suite run after each.
+
+### ✅ Task 1 — a review request goes out when an order is delivered
+
+**Behaviour.** `utils/email.js#sendStatusUpdate()` takes an optional
+`reviewInvite` and, on the FIRST transition of an order into `delivered` only,
+keeps today's "Your order has been delivered" copy and appends one friendly
+line ("Loved it? Tell us what you think. It takes 30 seconds and helps other
+shoppers.") plus one **Review this product** button per order line:
+
+    <SITE_URL>/product/<product_id>?review=1&order=<ORDER_NUMBER>
+
+Every other status email is byte-identical to before. Links exist only when
+`SITE_URL` is configured (the existing `buildLink` rule), every value is
+escaped and URL-encoded with `encodeURIComponent`, and the link carries only
+the product id and the order number — no phone number, no address, no name.
+The block is a table with inline styles and a plain-text fallback, so it reads
+correctly in a text client and wraps on a phone.
+
+**One per order, and only when it can be honoured.** `utils/reviewInvites.js`
+plans the invite: it returns `null` when the new status is not `delivered`, the
+old status was already `delivered`, the request is silent (the Undo path), the
+new admin toggle is off, `SITE_URL` is unset, the order has no products, or a
+product in that order already has a review for that same order number. On
+success the send path writes `orders.review_invite_sent_at` — added with the
+same additive, idempotent column migration the rest of the schema uses, and
+present in the fresh schema for Turso, sql.js and the in-memory backend. The
+flag is written only when the provider accepted the message (`sent !== false`),
+so moving away from delivered and back never re-sends but a genuine mail
+failure can still be retried. Any planning/sending/flag-write error is logged
+(`[review_invite_failed]`, `[review_invite_flag_failed]`) and swallowed: a mail
+problem can never turn a successful status change into an error.
+
+**Toggle.** Settings → *Send review request when delivered*, **on by default**,
+stored in `app_settings` as `review_invite_enabled` and exposed to the admin
+settings API only (the public `/api/reviews/settings` contract stays exactly
+its two keys). With it off, the delivered email is exactly today's email.
+
+**Storefront deep link.** Opening `/product/<id>?review=1&order=<NUMBER>`
+reveals the reviews section, opens the review form, prefills the order number
+and focuses the phone field — the customer still types the phone number
+themselves and `POST /api/reviews` verification is unchanged (order + phone +
+delivered + item-in-order + duplicate checks all still run). The raw `order`
+value must match `^[A-Z0-9][A-Z0-9-]{2,39}$` or it is rejected outright (no
+sanitise-then-accept, so a hostile string never becomes an accepted value); it
+is then passed through the existing `sanitizeOrderNumberInput`. After
+applying, the URL is rewritten to the canonical product URL, so a refresh, a
+copy or a share carries no personal query. `?review=1` responses are served
+with `X-Robots-Tag: noindex` and `private, no-store`, while the canonical link
+on the page stays the clean product URL.
+
+**Verified.** E2E: invite sent once and only on the transition into delivered
+(old-status-delivered, silent, toggle-off, already-flagged, no-products and
+no-SITE_URL cases all send nothing; a send failure leaves the status change
+intact), flag written once, review settings contract unchanged. Frontend:
+deep-link jsdom block (prefill, focus, query stripped, canonical, hostile value
+ignored) and admin toggle markup.
+
+### ✅ Task 2 — "Delete all orders" works on Vercel; new "Delete cancelled orders"
+
+**The bug.** Vercel's function filesystem is read-only. `writeBackups()` threw
+`BACKUP_FAILED` before any delete, so the admin saw a failure and nothing was
+ever deleted. The fix keeps the invariant that made that behaviour correct —
+**no order is deleted unless a verified backup of that exact set exists** — and
+moves the durable copy to the admin's own device.
+
+**Two-step flow (`utils/clearOrders.js`).** Step 1, *prepare*: the server
+hashes the exact set it is about to allow deleting (sha256 over id,
+order_number, status, total, created_at and `items_json`, sorted by id),
+generates a 32-byte token, stores `{token_hash, set_hash, count, scope,
+order_id, files, expires_at}` under `orders_delete_backup_v1` with
+`config.ORDER_BACKUP_TOKEN_TTL_MS` (30 min), and returns the CSV + JSON so the
+browser downloads them. Files are written to the configured backup directory
+**only after a real write probe** (`isDirWritable` creates and removes a file);
+when that fails (Vercel) `os.tmpdir()` is used purely as short-lived staging
+and is never presented as the permanent copy. Step 2, *delete*: the server
+re-reads the live rows, checks the token hash, the scope (and the order id for
+single deletes), the TTL, and **re-hashes the live set**. Any new, edited or
+deleted row is a 409 with `deleted: 0` and a plain-language message — nothing
+is removed, and the admin is told to take a fresh backup. A consumed token
+cannot be replayed.
+
+**Endpoints** (`routes/orders.js`): `GET /api/admin/orders/backup/prepare`
+(streams the CSV, CSRF-exempt because it only reads and must be reachable as a
+plain browser download, admin-gated), `POST /api/admin/orders/backup/prepare`
+(the admin panel's fetch form, `requireCsrf` + `requireAuth`),
+`DELETE /api/orders/all`, `DELETE /api/orders/cancelled` and
+`DELETE /api/orders/:id`. Every delete keeps `requireCsrf`, `requireAuth`,
+`clearOrdersLimiter`, the current-password check and the typed phrase
+(`DELETE ALL ORDERS`, `DELETE CANCELLED ORDERS`, `DELETE CANCELLED ORDER`).
+Errors map to plain language and always carry `deleted: 0`
+(BACKUP_FAILED→409, ORDER_NOT_FOUND→404, NOT_CANCELLED→409,
+INVALID_PHRASE/INVALID_ORDER→400).
+
+**Delete cancelled orders.** Its own admin action and modal with the live
+count ("This will delete N cancelled orders"), disabled at 0, its own typed
+phrase, the same backup gate — and **no stock restore**, because cancelling
+already returned the units. Only rows whose status is exactly `cancelled` are
+targeted, one id at a time, so no other status can be caught. A single
+cancelled order can also be deleted from the order drawer with the same rules;
+non-cancelled orders are refused with "Only cancelled orders can be deleted."
+Clear-all still restores stock once for non-cancelled orders only. Both paths
+write an audit record (`orders_cleared_v1` / `orders_cancelled_deleted_v1`)
+containing the count, actor, source and the verified backup file paths, and log
+`[orders_cleared]` / `[orders_cancelled_deleted]`. Reviews, product stats,
+customers, newsletter subscribers, reviews' order verification and Task 1's
+`review_invite_sent_at` flag all survive; a deleted order answers tracking with
+the ordinary "we couldn't find an order with that number and phone" 404, and a
+review attempt against it is refused cleanly.
+
+**Admin UI.** Toolbar *Delete cancelled orders* (live count in its title, real
+button, `aria-disabled` at zero), the Settings danger-zone card, and the
+drawer's *Delete cancelled order* for cancelled rows only. Every modal: backup
+button first, then phrase, then password — the delete button stays disabled
+until the backup has actually been generated, and a 409 re-arms step 1 and
+says so. Focus moves into the dialog, is trapped with Tab, returns to the
+opener on close, and Escape closes without deleting. Success messages carry the
+counts ("Deleted 2 orders. Returned 2 units to stock across 1 active order.",
+"Deleted 1 order. No stock was changed."), and the orders list, status tab
+counts, cancelled count, dashboard and P&L refresh without a page reload.
+Markup stays CSP-safe (no inline handlers) and all interpolated order data is
+escaped.
+
+**CLI.** `scripts/clear-orders.js` keeps working locally, now through the same
+two-step API: it refuses without `--yes` and the exact phrase, supports
+`--dry-run`, still requires `KAGE_CLEAR_ORDERS_PRODUCTION=1` on production,
+prepares and verifies the backup in-process, then deletes — and prints both
+file paths so the owner keeps them.
+
+**Verified.** E2E: the two-step gate (no token → 409, wrong token → 409, a
+superseded token → 409, a cancelled-scope token cannot authorise a full wipe),
+a new order or an edited row invalidating the backup, exact stock restoration
+once for active orders, backup files + audit record, untouched tables, and the
+new cancelled/single suites (live count, auth/CSRF/phrase/password/token
+refusals, cancelled-only deletion, no stock change, review and Task 1 flag
+survival, graceful tracking/review 404, per-order token binding, non-cancelled
+refusal, and a read-only backup directory falling back to staging while the
+delete still succeeds). Frontend: the backup-first gate, download hand-off,
+409 re-arm, disabled-at-zero toolbar button, drawer affordance and focus
+restore (89 scenarios). A11y: both new dialogs are labelled, described, have
+real `<label>`s, start hidden and disabled, and announce their status text;
+contrast and focus rings green in light and dark.
+
+**Smoke test.** `PORT=3999` server + real Chromium at 390×844: the product
+deep link opens with the order prefilled and no horizontal scroll, `/admin`
+has no horizontal scroll at 390 px, and a live admin session ran prepare →
+download → delete-cancelled end to end (order gone, stock unchanged, count 0).
+
+**Not run against production data.** Only local/test databases were used.
+Owner: the downloaded CSV/JSON is the copy to keep before deleting anything.

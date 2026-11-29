@@ -3217,6 +3217,10 @@
     .review-item.pending-own { border-style: dashed; }
     .review-pending-tag { font-size: 0.65rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-warning); background: rgba(160, 130, 40, 0.12); border: 1px solid rgba(160, 130, 40, 0.4); border-radius: 999px; padding: 0.12rem 0.5rem; }
     .review-form-wrap { border: 1px dashed var(--border-color); border-radius: 12px; padding: 1.1rem; }
+    /* Review-email deep link (?review=1): the form is highlighted so the
+       customer arriving from the delivered email sees where to start. */
+    .review-form-wrap.review-cta-active { border-style: solid; border-color: var(--accent); background: var(--bg-panel); scroll-margin-top: calc(var(--header-h, 95px) + 16px); }
+    .review-cta-note { font-size: 0.85rem; line-height: 1.55; color: var(--text-primary); background: var(--bg-card-hover); border: 1px solid var(--border-color); border-radius: 8px; padding: 0.6rem 0.75rem; margin-bottom: 0.9rem; }
     .review-form-wrap h4 { font-size: 0.85rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; margin-bottom: 0.3rem; }
     .review-form-note { font-size: 0.75rem; color: var(--text-gray); margin-bottom: 0.9rem; }
     .review-form { display: flex; flex-direction: column; gap: 0.7rem; max-width: 560px; }

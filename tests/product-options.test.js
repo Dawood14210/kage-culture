@@ -533,7 +533,8 @@ async function run() {
       body: { reviews_require_order: false }
     });
     assert.equal(patchOpen.status, 200);
-    assert.deepEqual(patchOpen.json, { reviews_enabled: true, reviews_require_order: false });
+    // The admin payload also carries the Task-1 delivered review-request flag.
+    assert.deepEqual(patchOpen.json, { reviews_enabled: true, reviews_require_order: false, review_invite_enabled: true });
 
     // Shopper can now submit a review without any order_number or phone
     const c2 = await getCsrf();
@@ -562,7 +563,7 @@ async function run() {
       body: { reviews_enabled: false }
     });
     assert.equal(patchOff.status, 200);
-    assert.deepEqual(patchOff.json, { reviews_enabled: false, reviews_require_order: false });
+    assert.deepEqual(patchOff.json, { reviews_enabled: false, reviews_require_order: false, review_invite_enabled: true });
 
     // Public GET /api/reviews and /api/reviews/featured return [], POST returns 403, product review_count = 0
     const hiddenRevs = await request('GET', `/api/reviews?product_id=${optionProdId}`);

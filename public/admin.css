@@ -1668,6 +1668,16 @@
     .clear-count { background:var(--red-subtle); color:var(--text-danger); border-radius:var(--radius-sm); padding:var(--space-3); font-weight:700; font-size:.82rem; }
     .clear-modal-card .btn-secondary { margin-top:var(--space-2); }
     .clear-modal-card .error:empty { display:none; }
+    /* Task 2: the backup step must be obvious and its result audible. */
+    .clear-backup-status { min-height:1.1rem; margin:var(--space-2) 0 0; font-size:.78rem; line-height:1.5; color:var(--text-secondary); }
+    .clear-backup-status.is-ready { color:var(--text-primary); font-weight:700; }
+    .clear-backup-status.is-error { color:var(--text-danger); font-weight:700; }
+    .clear-modal-card input[readonly] { background:var(--bg-elevated); color:var(--text-secondary); }
+    .order-filter-toolbar .sort-btn.danger-action { border-color:var(--red); color:var(--text-danger); }
+    .order-filter-toolbar .sort-btn.danger-action:hover { background:var(--red-subtle); }
+    .order-filter-toolbar .sort-btn.danger-action:disabled { opacity:.5; cursor:not-allowed; }
+    .drawer-actions .btn-danger { min-height:40px; }
+    .drawer-missing { padding:var(--space-4) 0; font-size:.9rem; line-height:1.6; color:var(--text-secondary); }
     @media (max-width:480px) {
       .settings-card { padding:var(--space-4); }
       .clear-modal-card { margin:var(--space-3); }

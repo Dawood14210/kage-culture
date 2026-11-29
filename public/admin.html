@@ -568,6 +568,9 @@
           <button class="sort-btn" data-action="export-csv" title="Download orders as CSV">
             <svg class="icon"><use href="#i-download"/></svg> Export CSV
           </button>
+          <button type="button" class="sort-btn danger-action" data-action="open-delete-cancelled" title="Delete cancelled orders (nothing else is touched)">
+            <svg class="icon"><use href="#i-x"/></svg> Delete cancelled orders
+          </button>
         </div>
         <div class="orders-list" id="ordersList">
           <div class="empty-state">Loading orders...</div>
@@ -595,6 +598,10 @@
             <label class="opt-check-label" id="reviewsRequireOrderWrap">
               <input type="checkbox" id="reviewsRequireOrderToggle" data-change="review-setting" checked />
               <span>Require a verified delivered order to leave a review</span>
+            </label>
+            <label class="opt-check-label" id="reviewsReviewInviteWrap">
+              <input type="checkbox" id="reviewsReviewInviteToggle" data-change="review-setting" checked />
+              <span>Send review request when delivered</span>
             </label>
           </div>
         </div>
@@ -674,6 +681,10 @@
                 <input type="checkbox" id="settingsReviewsRequireOrder" data-change="review-setting" checked />
                 <span>Require a verified delivered order to leave a review</span>
               </label>
+              <label class="opt-check-label" id="settingsReviewInviteWrap">
+                <input type="checkbox" id="settingsReviewInvite" data-change="review-setting" checked />
+                <span>Send review request when delivered</span>
+              </label>
             </div>
           </div>
           <div class="settings-card">
@@ -697,13 +708,23 @@
           </div>
           <div class="settings-card danger-zone">
             <h4>Clear all orders</h4>
-            <p>Deletes every order in the shop. Two timestamped backups (CSV + JSON) are written first; if either backup fails, nothing is deleted.</p>
+            <p>Deletes every order in the shop. You must download a CSV + JSON backup first: the confirm step is refused unless a backup of exactly these orders was generated.</p>
             <ul>
+              <li>The backup downloads to your device — keep it. It is the copy you can restore from.</li>
               <li>Stock from active orders is returned to products; cancelled orders are skipped.</li>
               <li>Products, reviews, customers and newsletter subscribers are untouched.</li>
               <li>Order auto-increment IDs are not reset. This cannot be undone from the admin.</li>
             </ul>
             <button type="button" class="btn-danger" data-action="open-clear-orders">Clear all orders…</button>
+          </div>
+          <div class="settings-card danger-zone">
+            <h4>Delete cancelled orders</h4>
+            <p>Removes only orders whose status is <strong>cancelled</strong>. Every other status is left exactly as it is.</p>
+            <ul>
+              <li>Cancelled orders already returned their units to stock, so nothing is restored again.</li>
+              <li>Same backup-first flow and confirmation as clearing all orders.</li>
+            </ul>
+            <button type="button" class="btn-danger" data-action="open-delete-cancelled">Delete cancelled orders…</button>
           </div>
         </section>
       </div>
@@ -731,13 +752,16 @@
     </div>
   </div>
 
-  <!-- Guarded order wipe: count + downloadable backup + typed phrase + password -->
+  <!-- Guarded order wipe: count → download the backup → typed phrase +
+       password. The Delete button stays disabled until the backup files have
+       actually been generated for these orders. -->
   <div class="admin-modal" id="clearOrdersModal" hidden>
     <div class="admin-modal-card clear-modal-card" role="dialog" aria-modal="true" aria-labelledby="clearOrdersTitle" aria-describedby="clearOrdersHelp">
       <h3 id="clearOrdersTitle">Delete all orders</h3>
-      <p id="clearOrdersHelp">A backup is written automatically before deletion. You can also download it first.</p>
+      <p id="clearOrdersHelp">Step 1 downloads a CSV + JSON backup to your device. Only then does step 2 unlock, and it is refused if the orders change in between.</p>
       <p class="clear-count" id="clearOrdersCount" role="status">Checking live order count…</p>
-      <button type="button" class="btn-secondary" data-action="download-order-backup">Download CSV backup</button>
+      <button type="button" class="btn-secondary" id="clearOrdersBackupBtn" data-action="prepare-order-backup" data-scope="all">Step 1 — Download backup</button>
+      <p class="clear-backup-status" id="clearOrdersBackupStatus" role="status" aria-live="polite"></p>
       <label for="clearOrdersPhrase">Type <strong>DELETE ALL ORDERS</strong> to confirm</label>
       <input type="text" id="clearOrdersPhrase" data-input="clear-orders-phrase" autocomplete="off" spellcheck="false" placeholder="DELETE ALL ORDERS" />
       <label for="clearOrdersPassword">Admin password</label>
@@ -746,6 +770,46 @@
       <div class="admin-modal-actions">
         <button type="button" class="btn-secondary" data-action="close-clear-orders">Keep orders</button>
         <button type="button" class="btn-danger" id="clearOrdersSubmit" data-action="confirm-clear-orders" disabled>Delete all orders</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Same gates, cancelled orders only, own modal and own typed phrase. -->
+  <div class="admin-modal" id="deleteCancelledModal" hidden>
+    <div class="admin-modal-card clear-modal-card" role="dialog" aria-modal="true" aria-labelledby="deleteCancelledTitle" aria-describedby="deleteCancelledHelp">
+      <h3 id="deleteCancelledTitle">Delete cancelled orders</h3>
+      <p id="deleteCancelledHelp">Only orders with the status <strong>cancelled</strong> are removed. Nothing else is touched, and no stock is changed. Download the backup first — the confirm step needs it.</p>
+      <p class="clear-count" id="deleteCancelledCount" role="status">Checking the live cancelled count…</p>
+      <button type="button" class="btn-secondary" id="deleteCancelledBackupBtn" data-action="prepare-order-backup" data-scope="cancelled">Step 1 — Download backup</button>
+      <p class="clear-backup-status" id="deleteCancelledBackupStatus" role="status" aria-live="polite"></p>
+      <label for="deleteCancelledPhrase">Type <strong>DELETE CANCELLED ORDERS</strong> to confirm</label>
+      <input type="text" id="deleteCancelledPhrase" data-input="delete-cancelled-phrase" autocomplete="off" spellcheck="false" placeholder="DELETE CANCELLED ORDERS" />
+      <label for="deleteCancelledPassword">Admin password</label>
+      <input type="password" id="deleteCancelledPassword" autocomplete="current-password" />
+      <div class="error" id="deleteCancelledError" role="alert"></div>
+      <div class="admin-modal-actions">
+        <button type="button" class="btn-secondary" data-action="close-delete-cancelled">Keep orders</button>
+        <button type="button" class="btn-danger" id="deleteCancelledSubmit" data-action="confirm-delete-cancelled" disabled>Delete cancelled orders</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Delete ONE cancelled order from the drawer: same backup-first flow. -->
+  <div class="admin-modal" id="deleteOrderModal" hidden>
+    <div class="admin-modal-card clear-modal-card" role="dialog" aria-modal="true" aria-labelledby="deleteOrderTitle" aria-describedby="deleteOrderHelp">
+      <h3 id="deleteOrderTitle">Delete this cancelled order</h3>
+      <p id="deleteOrderHelp">This removes one cancelled order. Its stock was already returned when it was cancelled, so nothing is restored. Download the backup first.</p>
+      <p class="clear-count" id="deleteOrderSummary" role="status">Loading order…</p>
+      <button type="button" class="btn-secondary" id="deleteOrderBackupBtn" data-action="prepare-order-backup" data-scope="single">Step 1 — Download backup</button>
+      <p class="clear-backup-status" id="deleteOrderBackupStatus" role="status" aria-live="polite"></p>
+      <label for="deleteOrderPhrase">Type <strong>DELETE CANCELLED ORDER</strong> to confirm</label>
+      <input type="text" id="deleteOrderPhrase" data-input="delete-order-phrase" autocomplete="off" spellcheck="false" placeholder="DELETE CANCELLED ORDER" />
+      <label for="deleteOrderPassword">Admin password</label>
+      <input type="password" id="deleteOrderPassword" autocomplete="current-password" />
+      <div class="error" id="deleteOrderError" role="alert"></div>
+      <div class="admin-modal-actions">
+        <button type="button" class="btn-secondary" data-action="close-delete-order">Keep order</button>
+        <button type="button" class="btn-danger" id="deleteOrderSubmit" data-action="confirm-delete-order" disabled>Delete order</button>
       </div>
     </div>
   </div>

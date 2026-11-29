@@ -331,6 +331,7 @@
     loadProducts();
           loadOrders();
           loadDashboardStats();
+          refreshCancelledCount();
         } else {
           showLogin();
         }
@@ -2441,6 +2442,8 @@
         orderOffset = offset + page.length;
         orderHasMore = allOrders.length < orderTotal;
         filterOrders();
+        // The delete-cancelled control follows the live count of this list.
+        refreshCancelledCount();
       } catch (err) {
         if (!opts.append) {
           allOrders = [];
@@ -2756,7 +2759,17 @@
       const body = document.getElementById('orderDrawerBody');
       const title = document.getElementById('orderDrawerTitle');
       const order = findOrder(id);
-      if (!drawer || !body || !order) return;
+      if (!drawer || !body) return;
+      if (!order) {
+        // Deleted (here or on another device) — say so plainly, never crash.
+        if (title) title.textContent = 'Order not found';
+        body.innerHTML = '<div class="drawer-missing" role="status"><h3>Order not found</h3>'
+          + '<p>This order no longer exists. It may have been deleted just now, or on another device.</p>'
+          + '<p>The list behind this panel has been refreshed.</p></div>';
+        const actions = body.querySelector('.drawer-actions');
+        if (actions) actions.remove();
+        return;
+      }
       title.textContent = order.order_number || ('Order #' + id);
       const st = (order.status || 'pending').toLowerCase();
       const next = NEXT_ORDER_STATUS[st];
@@ -2836,7 +2849,9 @@
               ? '<button type="button" class="btn-secondary btn-sm" data-action="verify-payment" data-id="' + order.id + '" data-value="' + (order.payment_verified ? 'false' : 'true') + '">' + (order.payment_verified ? 'Remove verification' : 'Verify payment') + '</button>'
               : '<button type="button" class="btn-secondary btn-sm" data-action="cod-confirm" data-id="' + order.id + '" data-value="' + (order.cod_confirmed ? 'false' : 'true') + '">' + (order.cod_confirmed ? 'Undo COD confirmation' : 'Confirm COD') + '</button>'}
             <button type="button" class="btn-secondary btn-sm" data-action="order-status" data-id="${order.id}" data-status="cancelled">Cancel order</button>
+            ${st === 'cancelled' ? `<button type="button" class="btn-danger btn-sm" data-action="open-delete-order" data-id="${order.id}" aria-label="Delete cancelled order ${esc(order.order_number)}">Delete cancelled order</button>` : ''}
           </div>
+          <p class="drawer-note">${st === 'cancelled' ? 'A cancelled order can be deleted permanently (with a backup first). Its stock was already returned when it was cancelled.' : 'Only cancelled orders can be deleted. Cancel this order first.'}</p>
         </div>`;
     }
     function refreshOpenOrderDrawer() {
@@ -2974,15 +2989,17 @@
     // ================================================================
     let allReviews = [];
     let reviewFilter = 'pending';
-    let adminReviewSettingsState = { reviews_enabled: true, reviews_require_order: true };
+    let adminReviewSettingsState = { reviews_enabled: true, reviews_require_order: true, review_invite_enabled: true };
 
     function syncAdminReviewSettingsUi(state) {
       if (state && typeof state === 'object') {
         if (typeof state.reviews_enabled === 'boolean') adminReviewSettingsState.reviews_enabled = state.reviews_enabled;
         if (typeof state.reviews_require_order === 'boolean') adminReviewSettingsState.reviews_require_order = state.reviews_require_order;
+        if (typeof state.review_invite_enabled === 'boolean') adminReviewSettingsState.review_invite_enabled = state.review_invite_enabled;
       }
       const enabled = adminReviewSettingsState.reviews_enabled !== false;
       const requireOrder = adminReviewSettingsState.reviews_require_order !== false;
+      const inviteEnabled = adminReviewSettingsState.review_invite_enabled !== false;
       ['reviewsEnabledToggle', 'settingsReviewsEnabled'].forEach(id => {
         const el = document.getElementById(id);
         if (el) el.checked = enabled;
@@ -2995,6 +3012,18 @@
         }
       });
       ['reviewsRequireOrderWrap', 'settingsReviewsRequireOrderWrap'].forEach(id => {
+        const wrap = document.getElementById(id);
+        if (wrap) wrap.classList.toggle('is-disabled', !enabled);
+      });
+      // The delivered review request is only meaningful while reviews exist.
+      ['reviewsReviewInviteToggle', 'settingsReviewInvite'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) {
+          el.checked = inviteEnabled;
+          el.disabled = !enabled;
+        }
+      });
+      ['reviewsReviewInviteWrap', 'settingsReviewInviteWrap'].forEach(id => {
         const wrap = document.getElementById(id);
         if (wrap) wrap.classList.toggle('is-disabled', !enabled);
       });
@@ -3017,6 +3046,8 @@
         patch.reviews_enabled = Boolean(el.checked);
       } else if (id === 'reviewsRequireOrderToggle' || id === 'settingsReviewsRequireOrder') {
         patch.reviews_require_order = Boolean(el.checked);
+      } else if (id === 'reviewsReviewInviteToggle' || id === 'settingsReviewInvite') {
+        patch.review_invite_enabled = Boolean(el.checked);
       } else {
         return;
       }
@@ -3035,7 +3066,13 @@
           return;
         }
         syncAdminReviewSettingsUi(data);
-        showAdminToast('Review settings updated.', 'success');
+        if (Object.prototype.hasOwnProperty.call(patch, 'review_invite_enabled')) {
+          showAdminToast(data.review_invite_enabled === false
+            ? 'Review requests off. Delivered emails are plain status updates again.'
+            : 'Review requests on. The next order delivered will invite a review.', 'success');
+        } else {
+          showAdminToast('Review settings updated.', 'success');
+        }
       } catch (e) {
         syncAdminReviewSettingsUi(prev);
         showAdminToast('Connection error while saving review settings.', 'error');
@@ -3252,7 +3289,7 @@
       if (name === 'dashboard') { if (dashSection) dashSection.classList.add('active'); }
       else { const tabEl = document.getElementById('tab-' + name); if (tabEl) tabEl.classList.add('active'); }
       if (name === 'products') loadProducts();
-      if (name === 'orders') { loadOrders(); loadDashboardStats(); }
+      if (name === 'orders') { loadOrders(); loadDashboardStats(); refreshCancelledCount(); }
       if (name === 'reports') { loadPnlStats(); loadSalesSummary(); }
       if (name === 'reviews') loadReviews();
       if (name === 'homepage') loadCategoryCards();
@@ -3315,96 +3352,419 @@
       }
     }
 
-    // Danger zone: a deliberate, typed wipe. The server writes two backups
-    // first; on success the client drops its cached page of orders so the
-    // list, KPIs and reports all fall back to their real empty states.
-    let clearOrdersReturnFocus = null;
-    let clearOrdersBusy = false;
-    function onClearPhraseInput() {
-      const input = document.getElementById('clearOrdersPhrase');
-      const submit = document.getElementById('clearOrdersSubmit');
-      if (input && submit) submit.disabled = input.value !== 'DELETE ALL ORDERS' || clearOrdersBusy;
+    // ================================================================
+    // DESTRUCTIVE ORDER DELETION (Task 2)
+    // ----------------------------------------------------------------
+    // Three actions, one flow: Download backup → type the phrase → admin
+    // password → delete. The delete call carries the token the prepare call
+    // returned; the server refuses it unless a backup of exactly these orders
+    // exists and nothing changed since. Every modal traps focus, returns it to
+    // the button that opened it, and can be dismissed with Escape.
+    // ================================================================
+    const DELETE_FLOWS = {
+      all: {
+        modalId: 'clearOrdersModal',
+        phraseInputId: 'clearOrdersPhrase',
+        passwordId: 'clearOrdersPassword',
+        submitId: 'clearOrdersSubmit',
+        statusId: 'clearOrdersBackupStatus',
+        errorId: 'clearOrdersError',
+        countId: 'clearOrdersCount',
+        backupBtnId: 'clearOrdersBackupBtn',
+        phrase: 'DELETE ALL ORDERS',
+        endpoint: '/api/orders/all',
+        scope: 'all'
+      },
+      cancelled: {
+        modalId: 'deleteCancelledModal',
+        phraseInputId: 'deleteCancelledPhrase',
+        passwordId: 'deleteCancelledPassword',
+        submitId: 'deleteCancelledSubmit',
+        statusId: 'deleteCancelledBackupStatus',
+        errorId: 'deleteCancelledError',
+        countId: 'deleteCancelledCount',
+        backupBtnId: 'deleteCancelledBackupBtn',
+        phrase: 'DELETE CANCELLED ORDERS',
+        endpoint: '/api/orders/cancelled',
+        scope: 'cancelled'
+      },
+      single: {
+        modalId: 'deleteOrderModal',
+        phraseInputId: 'deleteOrderPhrase',
+        passwordId: 'deleteOrderPassword',
+        submitId: 'deleteOrderSubmit',
+        statusId: 'deleteOrderBackupStatus',
+        errorId: 'deleteOrderError',
+        summaryId: 'deleteOrderSummary',
+        backupBtnId: 'deleteOrderBackupBtn',
+        phrase: 'DELETE CANCELLED ORDER',
+        endpoint: '/api/orders',
+        scope: 'single'
+      }
+    };
+    // Per-flow runtime state: the backup token, the set it covers, and whether
+    // the download really happened (the confirm button only unlocks then).
+    const deleteFlowState = {};
+    let deleteFlowBusy = false;
+    let deleteCancelledCountValue = null;
+
+    function flowState(kind) {
+      const def = DELETE_FLOWS[kind];
+      if (!deleteFlowState[kind]) deleteFlowState[kind] = { token: null, orderId: null, count: 0, downloaded: false, returnFocus: null };
+      return deleteFlowState[kind];
     }
+    function $id(id) { return document.getElementById(id); }
+
+    // A real download: build the files the server returned and hand them to
+    // the browser. jsdom (tests) has no URL.createObjectURL, so that path is
+    // reported as "prepared" without a click-through.
+    function saveBackupFiles(files) {
+      if (!files || !files.csv || typeof document === 'undefined') return false;
+      let clicked = 0;
+      for (const file of [files.csv, files.json]) {
+        if (!file || !file.content) continue;
+        const blob = new Blob([file.content], { type: file.type || (String(file.name).endsWith('.json') ? 'application/json' : 'text/csv') });
+        let url = '';
+        try { url = URL.createObjectURL(blob); } catch (e) { url = ''; }
+        if (!url) continue;
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = file.name || 'kage-orders-backup.csv';
+        link.rel = 'noopener';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        setTimeout(() => { try { URL.revokeObjectURL(url); } catch (e) { /* already gone */ } }, 1500);
+        clicked++;
+      }
+      return clicked > 0;
+    }
+
+    function setBackupStatus(kind, message, state) {
+      const el = $id(DELETE_FLOWS[kind].statusId);
+      if (!el) return;
+      el.textContent = message || '';
+      el.classList.toggle('is-ready', state === 'ready');
+      el.classList.toggle('is-error', state === 'error');
+    }
+
+    function syncDeleteSubmit(kind) {
+      const def = DELETE_FLOWS[kind];
+      const state = flowState(kind);
+      const input = $id(def.phraseInputId);
+      const submit = $id(def.submitId);
+      if (!input || !submit) return;
+      const phraseOk = input.value === def.phrase;
+      const countOk = kind === 'all' || state.count > 0;
+      submit.disabled = deleteFlowBusy || !phraseOk || !state.downloaded || !countOk;
+    }
+
+    // Editing the phrase only ever re-arms this gate. The backup stays valid,
+    // so a typo does not force a second download.
+    function onDeletePhraseInput(kind) {
+      syncDeleteSubmit(kind);
+    }
+
+    async function refreshCancelledCount() {
+      // Every derived call is guarded: a destroyed page / aborted teardown must
+      // never throw from a background refresh.
+      try {
+        const res = await fetch('/api/admin/orders/count?status=cancelled&_=' + Date.now(), { cache: 'no-store' });
+        if (!res || !res.ok) throw new Error('count failed');
+        const data = await res.json().catch(() => ({}));
+        deleteCancelledCountValue = Number(data && data.count) || 0;
+      } catch (e) {
+        deleteCancelledCountValue = null;
+      }
+      if (typeof document === 'undefined' || !document) return deleteCancelledCountValue;
+      // Both delete-cancelled entry points reflect the live count: the modal
+      // explains it, the toolbar button is disabled at zero.
+      document.querySelectorAll('[data-action="open-delete-cancelled"]').forEach(btn => {
+        if (btn.tagName !== 'BUTTON') return;
+        if (deleteCancelledCountValue === null) { btn.removeAttribute('disabled'); btn.removeAttribute('aria-disabled'); return; }
+        btn.disabled = deleteCancelledCountValue === 0;
+        btn.setAttribute('aria-disabled', deleteCancelledCountValue === 0 ? 'true' : 'false');
+        btn.title = deleteCancelledCountValue === 0
+          ? 'No cancelled orders to delete'
+          : `Delete ${deleteCancelledCountValue} cancelled order(s) — nothing else is touched`;
+        const label = btn.querySelector('.delete-cancelled-count');
+        if (label) label.textContent = String(deleteCancelledCountValue);
+      });
+      const countEl = $id('deleteCancelledCount');
+      if (countEl) {
+        countEl.textContent = deleteCancelledCountValue === null
+          ? 'Could not load the live cancelled count — nothing will be deleted until it loads.'
+          : (deleteCancelledCountValue === 0
+            ? 'There are no cancelled orders to delete.'
+            : `This will delete ${deleteCancelledCountValue} cancelled order${deleteCancelledCountValue === 1 ? '' : 's'}. No stock is changed.`);
+      }
+      return deleteCancelledCountValue;
+    }
+
     async function openClearOrdersModal() {
-      const modal = document.getElementById('clearOrdersModal');
+      const def = DELETE_FLOWS.all;
+      const modal = $id(def.modalId);
       if (!modal) return;
-      clearOrdersReturnFocus = document.activeElement;
+      const state = flowState('all');
+      state.returnFocus = document.activeElement;
+      state.token = null;
+      state.downloaded = false;
+      state.count = 0;
       modal.hidden = false;
-      const phrase = document.getElementById('clearOrdersPhrase');
-      const password = document.getElementById('clearOrdersPassword');
-      const error = document.getElementById('clearOrdersError');
-      if (phrase) phrase.value = '';
+      const phrase = $id(def.phraseInputId);
+      const password = $id(def.passwordId);
+      const error = $id(def.errorId);
+      const countEl = $id(def.countId);
+      const backupBtn = $id(def.backupBtnId);
+      if (phrase) { phrase.value = ''; phrase.readOnly = false; }
       if (password) password.value = '';
       if (error) error.textContent = '';
-      onClearPhraseInput();
+      if (backupBtn) { backupBtn.disabled = false; backupBtn.textContent = 'Step 1 — Download backup'; }
+      setBackupStatus('all', '');
+      syncDeleteSubmit('all');
       if (phrase) phrase.focus();
-      const countEl = document.getElementById('clearOrdersCount');
       if (countEl) countEl.textContent = 'Checking live order count…';
       try {
         const res = await fetch('/api/admin/orders/count');
         if (!res.ok) throw new Error('count failed');
         const data = await res.json();
-        if (countEl) countEl.textContent = 'This will delete ' + Number(data.count || 0) + ' order(s). Stock will be restored on active orders.';
+        state.count = Number(data.count || 0);
+        if (countEl) {
+          countEl.textContent = state.count === 0
+            ? 'There are no orders to delete.'
+            : `This will delete ${state.count} order${state.count === 1 ? '' : 's'}. Stock will be restored on active orders.`;
+        }
       } catch (e) {
-        if (countEl) countEl.textContent = 'Could not load the live count; no order has been deleted.';
+        if (countEl) countEl.textContent = 'Could not load the live count; no order can be deleted until it loads.';
       }
+      syncDeleteSubmit('all');
     }
-    function closeClearOrdersModal() {
-      const modal = document.getElementById('clearOrdersModal');
+
+    async function openDeleteCancelledModal() {
+      const def = DELETE_FLOWS.cancelled;
+      const modal = $id(def.modalId);
+      if (!modal) return;
+      const state = flowState('cancelled');
+      state.returnFocus = document.activeElement;
+      state.token = null;
+      state.downloaded = false;
+      state.count = 0;
+      modal.hidden = false;
+      const phrase = $id(def.phraseInputId);
+      const password = $id(def.passwordId);
+      const error = $id(def.errorId);
+      const backupBtn = $id(def.backupBtnId);
+      if (phrase) phrase.value = '';
+      if (password) password.value = '';
+      if (error) error.textContent = '';
+      if (backupBtn) { backupBtn.disabled = false; backupBtn.textContent = 'Step 1 — Download backup'; }
+      setBackupStatus('cancelled', '');
+      syncDeleteSubmit('cancelled');
+      const countEl = $id(def.countId);
+      if (countEl) countEl.textContent = 'Checking the live cancelled count…';
+      const live = await refreshCancelledCount();
+      state.count = live === null ? 0 : live;
+      if (state.count > 0 && phrase) phrase.focus();
+      else if (backupBtn) backupBtn.disabled = state.count === 0;
+      syncDeleteSubmit('cancelled');
+    }
+
+    function openDeleteOrderModal(orderId) {
+      const def = DELETE_FLOWS.single;
+      const modal = $id(def.modalId);
+      const order = findOrder(orderId);
+      if (!modal || !order) return;
+      const state = flowState('single');
+      state.returnFocus = document.activeElement;
+      state.token = null;
+      state.downloaded = false;
+      state.orderId = Number(orderId);
+      state.count = 1;
+      modal.hidden = false;
+      const phrase = $id(def.phraseInputId);
+      const password = $id(def.passwordId);
+      const error = $id(def.errorId);
+      const backupBtn = $id(def.backupBtnId);
+      const summary = $id(def.summaryId);
+      if (phrase) phrase.value = '';
+      if (password) password.value = '';
+      if (error) error.textContent = '';
+      if (backupBtn) { backupBtn.disabled = false; backupBtn.textContent = 'Step 1 — Download backup'; }
+      if (summary) summary.textContent = `This will delete ${order.order_number || ('#' + orderId)} — a cancelled order. No stock is changed.`;
+      setBackupStatus('single', '');
+      syncDeleteSubmit('single');
+      if (phrase) phrase.focus();
+    }
+
+    function closeDeleteFlow(kind) {
+      const def = DELETE_FLOWS[kind];
+      const modal = $id(def.modalId);
       if (!modal || modal.hidden) return;
       modal.hidden = true;
-      if (clearOrdersReturnFocus && typeof clearOrdersReturnFocus.focus === 'function') clearOrdersReturnFocus.focus();
-      clearOrdersReturnFocus = null;
-    }
-    function downloadOrderBackup() {
-      window.location.href = '/api/admin/orders/backup';
-    }
-    async function confirmClearOrders() {
-      const phrase = document.getElementById('clearOrdersPhrase');
-      const password = document.getElementById('clearOrdersPassword');
-      const error = document.getElementById('clearOrdersError');
-      const submit = document.getElementById('clearOrdersSubmit');
-      if (!phrase || phrase.value !== 'DELETE ALL ORDERS') {
-        if (error) error.textContent = 'Type DELETE ALL ORDERS exactly.';
-        return;
+      const state = flowState(kind);
+      state.token = null;
+      state.downloaded = false;
+      if (state.returnFocus && typeof state.returnFocus.focus === 'function') {
+        try { state.returnFocus.focus(); } catch (e) { /* detached row */ }
       }
-      if (!password || !password.value) {
-        if (error) error.textContent = 'Enter your admin password.';
-        return;
-      }
-      clearOrdersBusy = true;
-      onClearPhraseInput();
-      if (submit) submit.textContent = 'Deleting…';
+      state.returnFocus = null;
+    }
+
+    // Step 1 — ask the server to hash the set and hand back the backup bytes.
+    async function prepareOrderBackup(kind, trigger) {
+      const def = DELETE_FLOWS[kind];
+      const state = flowState(kind);
+      const errorEl = $id(def.errorId);
+      const backupBtn = $id(def.backupBtnId) || trigger;
+      if (errorEl) errorEl.textContent = '';
+      if (backupBtn) { backupBtn.disabled = true; backupBtn.textContent = 'Preparing backup…'; }
+      setBackupStatus(kind, 'Preparing the backup — nothing is deleted by this step.');
       try {
-        const res = await fetch('/api/orders/all', {
-          method: 'DELETE',
+        const res = await fetch('/api/admin/orders/backup/prepare', {
+          method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ phrase: 'DELETE ALL ORDERS', password: password.value })
+          body: JSON.stringify({ scope: def.scope, orderId: kind === 'single' ? state.orderId : null })
         });
         const data = await res.json().catch(() => ({}));
-        if (!res.ok) { if (error) error.textContent = data.error || 'Could not clear orders. No orders were deleted.'; return; }
-        closeClearOrdersModal();
+        if (!res.ok) {
+          setBackupStatus(kind, data.error || 'The backup could not be prepared. Nothing was deleted.', 'error');
+          if (errorEl) errorEl.textContent = data.error || 'The backup could not be prepared. Nothing was deleted.';
+          return false;
+        }
+        state.token = data.token;
+        state.count = Number(data.count) || 0;
+        if (kind === 'cancelled') { deleteCancelledCountValue = state.count; }
+        const saved = saveBackupFiles(data.files);
+        state.downloaded = true;
+        const what = kind === 'single' ? 'this order' : `${state.count} order${state.count === 1 ? '' : 's'}`;
+        setBackupStatus(kind, `Backup ready — ${what} (CSV + JSON). ${saved ? 'Your browser is saving the files; keep them.' : 'Download the CSV/JSON above and keep it.'} You can now confirm.`, 'ready');
+        if (backupBtn) backupBtn.textContent = 'Step 1 ✓ Backup downloaded';
+        const phrase = $id(def.phraseInputId);
+        if (phrase && document.activeElement !== phrase) phrase.focus();
+        return true;
+      } catch (e) {
+        setBackupStatus(kind, 'Connection error while preparing the backup. Nothing was deleted.', 'error');
+        if (errorEl) errorEl.textContent = 'Connection error while preparing the backup. Nothing was deleted.';
+        return false;
+      } finally {
+        if (backupBtn) {
+          backupBtn.disabled = state.downloaded || state.count === 0;
+          if (!state.downloaded) backupBtn.textContent = 'Step 1 — Download backup';
+        }
+        syncDeleteSubmit(kind);
+      }
+    }
+
+    function deletionMessage(cleared, restoredLines, restoredOrders) {
+      let message = `Deleted ${cleared} order${cleared === 1 ? '' : 's'}.`;
+      if (restoredOrders > 0 || restoredLines > 0) {
+        message += ` Returned ${restoredLines} unit${restoredLines === 1 ? '' : 's'} to stock across ${restoredOrders} active order${restoredOrders === 1 ? '' : 's'}.`;
+      } else {
+        message += ' No stock was changed.';
+      }
+      return message;
+    }
+
+    // Refresh every derived view without a manual reload: the orders list and
+    // its status tabs, the dashboard KPIs, the P&L chart and sales summary.
+    function refreshAfterDeletion(options) {
+      const opts = options || {};
+      if (opts.reloadOrders) {
         allOrders = [];
-        orderTotal = 0;
         orderOffset = 0;
         orderHasMore = false;
         orderStatusCounts = {};
-        const list = document.getElementById('ordersList');
-        if (list) filterOrders();
-        const statusEl = document.getElementById('orderPageStatus');
-        if (statusEl) statusEl.textContent = '';
-        closeOrderDrawer();
-        showAdminToast('Cleared ' + data.cleared + ' order(s). Backups: ' + Object.values(data.backups || {}).join(', '), 'success');
-        if (typeof loadDashboardStats === 'function') loadDashboardStats();
-        if (typeof loadProducts === 'function') loadProducts();
-        if (typeof loadPnlStats === 'function') loadPnlStats();
-        if (typeof loadSalesSummary === 'function') loadSalesSummary();
+        loadOrders();
+      } else {
+        filterOrders();
+      }
+      updateOrderTabs();
+      if (typeof loadDashboardStats === 'function') loadDashboardStats();
+      if (typeof loadPnlStats === 'function') loadPnlStats();
+      if (typeof loadSalesSummary === 'function') loadSalesSummary();
+      refreshCancelledCount();
+    }
+
+    async function confirmDeleteFlow(kind) {
+      const def = DELETE_FLOWS[kind];
+      const state = flowState(kind);
+      const phrase = $id(def.phraseInputId);
+      const password = $id(def.passwordId);
+      const errorEl = $id(def.errorId);
+      const submit = $id(def.submitId);
+      if (!phrase || phrase.value !== def.phrase) {
+        if (errorEl) errorEl.textContent = `Type ${def.phrase} exactly.`;
+        syncDeleteSubmit(kind);
+        return;
+      }
+      if (!state.downloaded || !state.token) {
+        if (errorEl) errorEl.textContent = 'Download the backup first — that is what makes this deletion safe.';
+        syncDeleteSubmit(kind);
+        return;
+      }
+      if (!password || !password.value) {
+        if (errorEl) errorEl.textContent = 'Enter your admin password.';
+        return;
+      }
+      if (deleteFlowBusy) return;
+      deleteFlowBusy = true;
+      syncDeleteSubmit(kind);
+      if (submit) submit.textContent = 'Deleting…';
+      if (errorEl) errorEl.textContent = '';
+      try {
+        const endpoint = kind === 'single' ? `${def.endpoint}/${state.orderId}` : def.endpoint;
+        const res = await fetch(endpoint, {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ phrase: def.phrase, password: password.value, backupToken: state.token })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          if (errorEl) errorEl.textContent = data.error || 'Could not delete. Nothing was deleted.';
+          // A 409 means the set changed or the token expired: the old backup
+          // no longer vouches for the current rows, so re-arm step 1.
+          if (res.status === 409) {
+            state.downloaded = false;
+            state.token = null;
+            setBackupStatus(kind, 'The orders changed since the backup — download a fresh backup to continue.', 'error');
+            const backupBtn = $id(def.backupBtnId);
+            if (backupBtn) { backupBtn.disabled = false; backupBtn.textContent = 'Step 1 — Download backup'; }
+          }
+          return;
+        }
+        const cleared = Number(data.cleared || 0);
+        closeDeleteFlow(kind);
+        if (kind === 'single') {
+          const label = String(data.orderNumber || '').trim();
+          closeOrderDrawer();
+          showAdminToast(label
+            ? `Deleted cancelled order ${label}. No stock was changed.`
+            : 'Deleted the cancelled order. No stock was changed.', 'success');
+          refreshAfterDeletion({ reloadOrders: true });
+        } else {
+          // The cached page is dropped so empty states and tab counts are the
+          // server's truth, then everything is refetched.
+          allOrders = [];
+          orderTotal = 0;
+          orderOffset = 0;
+          orderHasMore = false;
+          orderStatusCounts = {};
+          const list = $id('ordersList');
+          if (list) list.innerHTML = '<div class="empty-state">Orders deleted. Loading the current list…</div>';
+          const statusEl = $id('orderPageStatus');
+          if (statusEl) statusEl.textContent = '';
+          closeOrderDrawer();
+          showAdminToast(deletionMessage(cleared, Number(data.restoredLines || 0), Number(data.restoredOrders || 0)), 'success');
+          refreshAfterDeletion({ reloadOrders: true });
+        }
       } catch (e) {
-        if (error) error.textContent = 'Connection error. No orders were deleted.';
+        if (errorEl) errorEl.textContent = 'Connection error. Nothing was guaranteed to be deleted — check the list before retrying.';
       } finally {
-        clearOrdersBusy = false;
-        if (submit) submit.textContent = 'Delete all orders';
-        onClearPhraseInput();
+        deleteFlowBusy = false;
+        if (submit) {
+          submit.textContent = kind === 'single' ? 'Delete order' : kind === 'cancelled' ? 'Delete cancelled orders' : 'Delete all orders';
+        }
+        syncDeleteSubmit(kind);
       }
     }
 
@@ -3655,9 +4015,15 @@
       'show-login': () => showLoginView(),
       'section': (el) => switchSection(el.dataset.section),
       'open-clear-orders': () => openClearOrdersModal(),
-      'close-clear-orders': () => closeClearOrdersModal(),
-      'download-order-backup': () => downloadOrderBackup(),
-      'confirm-clear-orders': () => confirmClearOrders(),
+      'close-clear-orders': () => closeDeleteFlow('all'),
+      'confirm-clear-orders': () => confirmDeleteFlow('all'),
+      'prepare-order-backup': (el) => prepareOrderBackup(el.dataset.scope === 'cancelled' ? 'cancelled' : el.dataset.scope === 'single' ? 'single' : 'all', el),
+      'open-delete-cancelled': () => openDeleteCancelledModal(),
+      'close-delete-cancelled': () => closeDeleteFlow('cancelled'),
+      'confirm-delete-cancelled': () => confirmDeleteFlow('cancelled'),
+      'open-delete-order': (el) => openDeleteOrderModal(Number(el.dataset.id)),
+      'close-delete-order': () => closeDeleteFlow('single'),
+      'confirm-delete-order': () => confirmDeleteFlow('single'),
       'open-pw-modal': () => openChangePasswordModal(),
       'close-pw-modal': () => closeChangePasswordModal(),
       'change-pw': () => handleChangePassword(),
@@ -3752,7 +4118,9 @@
     const ADMIN_INPUTS = {
       'filter-products': () => filterProducts(),
       'filter-orders': () => onOrderSearchInput(),
-      'clear-orders-phrase': () => onClearPhraseInput(),
+      'clear-orders-phrase': () => onDeletePhraseInput('all'),
+      'delete-cancelled-phrase': () => onDeletePhraseInput('cancelled'),
+      'delete-order-phrase': () => onDeletePhraseInput('single'),
     };
     document.addEventListener('input', (e) => {
       if (!e.target || typeof e.target.closest !== 'function') return;
@@ -3780,8 +4148,12 @@
       // the status dropdown, returning focus to its trigger. It must work even
       // when the event is dispatched on the document itself.
       if (e.key === 'Escape') {
+        const singleModal = document.getElementById('deleteOrderModal');
+        if (singleModal && !singleModal.hidden) { e.preventDefault(); closeDeleteFlow('single'); return; }
+        const cancelledModal = document.getElementById('deleteCancelledModal');
+        if (cancelledModal && !cancelledModal.hidden) { e.preventDefault(); closeDeleteFlow('cancelled'); return; }
         const clearModal = document.getElementById('clearOrdersModal');
-        if (clearModal && !clearModal.hidden) { e.preventDefault(); closeClearOrdersModal(); return; }
+        if (clearModal && !clearModal.hidden) { e.preventDefault(); closeDeleteFlow('all'); return; }
         const modal = document.getElementById('orderConfirmModal');
         if (modal && !modal.hidden) { e.preventDefault(); closeOrderConfirm(); return; }
         const drawer = document.getElementById('orderDrawer');
@@ -3792,6 +4164,21 @@
           const trigger = open.parentElement.querySelector('.status-dropdown-btn');
           closeAllStatusDropdowns(true);
           if (trigger) trigger.focus();
+          return;
+        }
+      }
+      // Keep Tab inside an open deletion modal (it sits above the drawer).
+      if (e.key === 'Tab') {
+        const openDelete = ['deleteOrderModal', 'deleteCancelledModal', 'clearOrdersModal']
+          .map(id => document.getElementById(id)).find(m => m && !m.hidden);
+        if (openDelete) {
+          const focusables = [...openDelete.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')]
+            .filter(el => !el.disabled && el.offsetParent !== null);
+          if (focusables.length) {
+            const first = focusables[0], last = focusables[focusables.length - 1];
+            if (e.shiftKey && (document.activeElement === first || !openDelete.contains(document.activeElement))) { e.preventDefault(); last.focus(); }
+            else if (!e.shiftKey && (document.activeElement === last || !openDelete.contains(document.activeElement))) { e.preventDefault(); first.focus(); }
+          }
           return;
         }
       }

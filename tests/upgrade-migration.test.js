@@ -71,7 +71,7 @@ const EXPECTED_COLUMNS = {
     'designs_json', 'designs_enabled', 'designs_required',
     'custom_size_enabled', 'custom_size_stock_qty', 'custom_size_fields_json'
   ],
-  orders: ['payment_ref', 'payment_verified', 'cod_confirmed', 'shipping_pending', 'customer_id'],
+  orders: ['payment_ref', 'payment_verified', 'cod_confirmed', 'shipping_pending', 'customer_id', 'review_invite_sent_at'],
   customers: ['email_verified'],
   reviews: ['viewer_token'],
   newsletter_subscribers: ['unsubscribed', 'unsubscribe_token']

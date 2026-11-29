@@ -832,6 +832,13 @@ async function renderStorefrontHtml(req) {
 async function sendStorefrontHtml(req, res, status) {
   setStorefrontHtmlCache(res);
   if (PRIVATE_PATHS.has(req.path)) res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+  // Personalised URLs — the review-email deep link (?review=1&order=…) and any
+  // verification link — must never be indexed, while the canonical tag keeps
+  // pointing at the clean product URL.
+  if (Object.prototype.hasOwnProperty.call(req.query || {}, 'review')) {
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    res.setHeader('Cache-Control', 'private, no-store');
+  }
   const rendered = await renderStorefrontHtml(req);
   res.status(status == null ? rendered.status : status).type('html').send(rendered.html);
 }
