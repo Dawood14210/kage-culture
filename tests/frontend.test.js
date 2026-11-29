@@ -37,6 +37,18 @@ virtualConsole.on('jsdomError', e => {
 });
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+// jsdom cannot navigate to a downloaded file. Record the download anchors
+// instead so the tests can assert what the admin was handed (the file contents
+// are asserted from the API response, never from jsdom's navigation).
+function recordDownloads(win) {
+  const seen = [];
+  const realClick = win.HTMLAnchorElement.prototype.click;
+  win.HTMLAnchorElement.prototype.click = function patchedAnchorClick() {
+    if (this.hasAttribute('download')) { seen.push(this.getAttribute('download')); return; }
+    return realClick.call(this);
+  };
+  return seen;
+}
 // Admin session for the panel scenario. The storefront's own public catalog
 // cannot be reused here any more: it is allow-listed and carries no unit_cost,
 // while the panel's edit form and P&L depend on the full admin shape.
@@ -487,6 +499,68 @@ async function ready(win) {
       cw.fetch = realFetch;
       assert.equal(/<picture>/.test(thumbOf('anime').innerHTML), true, 'a failed photo request keeps the bundled image');
       console.log('✅ Home category photos: custom swaps, reset restores, failures keep the bundled art');
+    }
+
+    if (true) {
+      // Task 1 — review-email deep link: /product/<id>?review=1&order=<NUMBER>
+      // must open the product page with the review form filled in, and the
+      // personal query must be gone from the URL afterwards.
+      const firstId = w.eval('allProducts')[0].id;
+      const deepPage = page(storeHtml, `/product/${firstId}?review=1&order=kage-deep001`, {
+        fetchImpl: (url) => {
+          const u = String(url);
+          if (u.startsWith('/api/reviews?')) return Promise.resolve({ ok: true, json: async () => [] });
+          if (u === '/api/reviews/settings') return Promise.resolve({ ok: true, json: async () => ({ reviews_enabled: true, reviews_require_order: true }) });
+          return fetch(origin + u);
+        }
+      });
+      windows.push(deepPage);
+      await ready(deepPage.window);
+      const dw = deepPage.window, dd = deepPage.window.document;
+      for (let i = 0; i < 60 && dd.getElementById('rvOrder').value !== 'KAGE-DEEP001'; i++) await wait(50);
+      assert.equal(dd.getElementById('rvOrder').value, 'KAGE-DEEP001', 'the order number is prefilled and sanitised to upper case');
+      assert.equal(dd.getElementById('rvPhone').value, '', 'the phone number is always typed by the customer');
+      assert.ok(dd.getElementById('page-product').classList.contains('active'), 'the product page is the active view');
+      assert.ok(dw.eval('currentProduct') && dw.eval('currentProduct').id === firstId, 'the named product is open');
+      assert.ok(dd.querySelector('.review-form-wrap.review-cta-active'), 'the review form is highlighted');
+      assert.match(dd.querySelector('.review-cta-note').textContent, /KAGE-DEEP001/, 'the note names the order');
+      assert.equal(dd.querySelector('.review-cta-note').children.length, 0, 'the note is plain text (no injected markup)');
+      assert.equal(dd.activeElement && dd.activeElement.id, 'rvPhone', 'focus lands on the phone field the customer must type');
+      assert.equal(dw.location.search, '', 'the personal query is stripped after the form is opened');
+      assert.equal(dw.location.pathname, `/product/${firstId}`, 'the canonical product URL is kept');
+      const canonical = dd.querySelector('link[rel="canonical"]').getAttribute('href');
+      assert.equal(canonical, origin + `/product/${firstId}`, 'the canonical tag points at the clean product URL, without the personal query');
+
+      // A hostile / malformed link is ignored outright: nothing is prefilled,
+      // no note is created, and the URL is left alone (never rewritten to the
+      // attacker's value).
+      const hostile = page(storeHtml, `/product/${firstId}?review=1&order=%3Cimg%20src%3Dx%20onerror%3Dalert(1)%3E`, {
+        fetchImpl: (url) => {
+          const u = String(url);
+          if (u.startsWith('/api/reviews?')) return Promise.resolve({ ok: true, json: async () => [] });
+          return fetch(origin + u);
+        }
+      });
+      windows.push(hostile);
+      await ready(hostile.window);
+      const hw = hostile.window, hd = hostile.window.document;
+      hw.openProductDetail(firstId);
+      await wait(50);
+      assert.equal(hd.getElementById('rvOrder').value, '', 'a malformed order value is not prefilled');
+      assert.equal(hd.querySelector('.review-cta-note'), null, 'no note is rendered for a rejected link');
+      assert.equal(hd.querySelector('.review-form-wrap.review-cta-active'), null, 'the form is not force-opened');
+      assert.equal(hd.querySelectorAll('img[onerror]').length, 0, 'nothing from the query string became markup');
+
+      // The admin panel carries the same toggle in Settings and in the Reviews
+      // tab; both drive the one review_invite_enabled flag the server stores.
+      const adminMarkup = readFileSync(join(__dirname, '..', 'public', 'admin.html'), 'utf8');
+      const adminBundle = readFileSync(join(__dirname, '..', 'public', 'admin.js'), 'utf8');
+      assert.match(adminMarkup, /id="settingsReviewInvite"[^>]*checked/, 'the Settings toggle ships checked (on by default)');
+      assert.match(adminMarkup, /<span>Send review request when delivered<\/span>/, 'and is labelled in plain language');
+      assert.match(adminMarkup, /id="reviewsReviewInviteToggle"[^>]*checked/, 'the Reviews-tab toggle is on by default too');
+      assert.match(adminBundle, /patch\.review_invite_enabled = Boolean\(el\.checked\)/, 'both checkboxes send review_invite_enabled');
+      assert.match(adminBundle, /review_invite_enabled !== false/, 'the panel reads the flag defensively (missing = on)');
+      console.log('✅ Review deep link opens, prefills and cleans the URL; hostile parameters are ignored');
     }
 
     const bad = await fetch(origin + '/does-not-exist');
@@ -2443,6 +2517,7 @@ async function ready(win) {
         if (/\/(10[1-4])\/status/.test(String(url))) {
           return new Promise((resolve, reject) => resolvers.set(calls.length - 1, { resolve, reject }));
         }
+        if (String(url).startsWith('/api/admin/orders/count')) return Promise.resolve({ ok: true, json: async () => ({ count: 1 }) });
         return Promise.resolve({ ok: false, status: 500, json: async () => ({}) });
       };
       const flush = () => new Promise(r => setTimeout(r, 0));
@@ -2511,6 +2586,9 @@ async function ready(win) {
       ow.fetch = (url) => {
         const value = String(url);
         listUrls.push(value);
+        // The orders tab now also asks for the live cancelled count (Task 2);
+        // it is not a list call, so answer it and leave the list assertions alone.
+        if (value.startsWith('/api/admin/orders/count')) return Promise.resolve({ ok: true, json: async () => ({ count: 1 }) });
         if (!value.startsWith('/api/orders?')) return Promise.resolve({ ok: false, status: 500, json: async () => ({}) });
         const params = new URLSearchParams(value.split('?')[1]);
         const rows = params.get('offset') === '2'
@@ -2521,25 +2599,28 @@ async function ready(win) {
             ];
         return Promise.resolve({ ok: true, json: async () => ({ orders: rows, total: 3, limit: 50, offset: Number(params.get('offset')) }) });
       };
+      // Only the list calls matter here; the cancelled-count refresh also hits
+      // fetch and would otherwise shift every index.
+      const listCalls = () => listUrls.filter(u => u.startsWith('/api/orders?'));
       ow.eval('allOrders = []; orderTotal = 0; orderHasMore = false; orderOffset = 0;');
       await ow.eval('loadOrders()');
-      assert.equal(listUrls.length, 1);
-      assert.match(listUrls[0], /limit=50&offset=0/);
+      assert.equal(listCalls().length, 1);
+      assert.match(listCalls()[0], /limit=50&offset=0/);
       assert.equal(od.querySelectorAll('.order-row').length, 2);
       assert.equal(od.getElementById('loadMoreOrders').hidden, false);
       od.getElementById('loadMoreOrders').click();
       await flush(); await flush();
-      assert.equal(listUrls.length, 2);
-      assert.match(listUrls[1], /offset=2/);
+      assert.equal(listCalls().length, 2);
+      assert.match(listCalls()[1], /offset=2/);
       assert.equal(od.querySelectorAll('.order-row').length, 3, 'Load more appends the next page');
       assert.equal(od.getElementById('loadMoreOrders').hidden, true);
       ow.eval('orderPageSize = 2; orderTotal = 3; orderHasMore = true;');
       od.getElementById('orderSearch').value = 'KAGE-PAGE105';
       od.getElementById('orderSearch').dispatchEvent(new ow.Event('input', { bubbles: true }));
-      assert.equal(listUrls.length, 2, 'typing does not request on every keystroke');
-      for (let i = 0; i < 40 && listUrls.length < 3; i++) await new Promise(r => setTimeout(r, 25));
-      assert.equal(listUrls.length, 3, 'search is debounced once');
-      assert.match(listUrls[2], /search=KAGE-PAGE105/, 'search happens on the server when more than one page exists');
+      assert.equal(listCalls().length, 2, 'typing does not request on every keystroke');
+      for (let i = 0; i < 40 && listCalls().length < 3; i++) await new Promise(r => setTimeout(r, 25));
+      assert.equal(listCalls().length, 3, 'search is debounced once');
+      assert.match(listCalls()[2], /search=KAGE-PAGE105/, 'search happens on the server when more than one page exists');
 
       const bundle = readFileSync(join(__dirname, '..', 'public', 'admin.js'), 'utf8');
       const orderFlowBundle = bundle.slice(bundle.indexOf('// ORDERS'), bundle.indexOf('// PRODUCT SEARCH / FILTER'));
@@ -2620,6 +2701,7 @@ async function ready(win) {
       windows.push(settingsPage);
       for (let i = 0; i < 40 && settingsPage.window.document.getElementById('loginPage').style.display !== 'flex'; i++) await wait(25);
       const sw = settingsPage.window, sd = settingsPage.window.document;
+      const settingsDownloads = recordDownloads(sw);
       const calls = [];
       sw.fetch = async (url, options = {}) => {
         const u = String(url);
@@ -2628,6 +2710,10 @@ async function ready(win) {
         if (u === '/api/admin/create') return { ok: true, json: async () => ({ success: true, admin: { email: 'third@kage.test' } }) };
         if (u.includes('/api/admin/orders/count')) return { ok: true, json: async () => ({ count: 2 }) };
         if (u === '/api/orders/all') return { ok: true, json: async () => ({ cleared: 2, restoredOrders: 1, restoredLines: 2, backups: { csv: 'orders.csv', json: 'orders.json' } }) };
+        if (u === '/api/admin/orders/backup/prepare') return { ok: true, json: async () => ({
+          token: 'tok-settings', count: 2, scope: 'all',
+          files: { csv: { name: 'orders.csv', content: 'order_number\n' }, json: { name: 'orders.json', content: '{}' } }
+        }) };
         return { ok: true, json: async () => ({}) };
       };
       sw.eval('allOrders = [{id:301,order_number:"KAGE-SETTINGS301",status:"pending",items:[],total:5}]; orderTotal = 1; orderHasMore = false; filterOrders()');
@@ -2671,7 +2757,14 @@ async function ready(win) {
       assert.equal(sd.getElementById('clearOrdersSubmit').disabled, true, 'the phrase is case-sensitive');
       phrase.value = 'DELETE ALL ORDERS';
       phrase.dispatchEvent(new sw.Event('input', { bubbles: true }));
-      assert.equal(sd.getElementById('clearOrdersSubmit').disabled, false);
+      // Task 2: the phrase alone is no longer enough — a downloaded backup
+      // must vouch for this exact set of orders before the button unlocks.
+      assert.equal(sd.getElementById('clearOrdersSubmit').disabled, true, 'no deletion without the backup step');
+      sd.getElementById('clearOrdersBackupBtn').click();
+      await new Promise(r => setTimeout(r, 60));
+      assert.ok(calls.some(c => c.u === '/api/admin/orders/backup/prepare'), 'step 1 prepared the backup');
+      assert.ok(settingsDownloads.length >= 1, 'the backup file was handed to the browser');
+      assert.equal(sd.getElementById('clearOrdersSubmit').disabled, false, 'the backup unlocks the confirm button');
       sd.getElementById('clearOrdersSubmit').click();
       assert.equal(sd.getElementById('clearOrdersError').textContent, 'Enter your admin password.', 'password is re-prompted');
       assert.equal(calls.filter(c => c.u === '/api/orders/all').length, 0);
@@ -2680,11 +2773,11 @@ async function ready(win) {
       await new Promise(r => setTimeout(r, 120));
       const deletion = calls.find(c => c.u === '/api/orders/all');
       assert.ok(deletion, 'the guarded DELETE is issued only after both gates pass');
-      assert.deepEqual(deletion.body, { phrase: 'DELETE ALL ORDERS', password: 'admin-secret' });
+      assert.deepEqual(deletion.body, { phrase: 'DELETE ALL ORDERS', password: 'admin-secret', backupToken: 'tok-settings' });
       assert.equal(modal.hidden, true);
       assert.equal(sw.eval('allOrders.length'), 0, 'the cached order page is cleared');
       assert.equal(sw.eval('orderTotal'), 0);
-      assert.match(sd.getElementById('adminToasts').textContent, /Cleared 2 order/);
+      assert.match(sd.getElementById('adminToasts').textContent, /Deleted 2 orders/);
       const adminMarkup = readFileSync(join(__dirname, '..', 'public', 'admin.html'), 'utf8');
       assert.doesNotMatch(adminMarkup, /spark-slot/, 'KPI tiles no longer carry decorative sparkline glyphs');
       const bundle = readFileSync(join(__dirname, '..', 'public', 'admin.js'), 'utf8');
@@ -2693,6 +2786,226 @@ async function ready(win) {
       assert.match(bundle, /titleFont: \{ family: 'Archivo'/, 'tooltips use the admin font');
       assert.match(bundle, /grid: \{ color: gridColor/, 'gridlines come from theme tokens');
       console.log('✅ Settings danger zone gates the wipe with count, phrase, password and cache reset');
+    }
+
+    // Task 2: backup-first deletion. The confirm button cannot unlock without a
+    // download, a 409 re-arms step 1, and delete-cancelled is its own action.
+    {
+      const delPage = page(adminHtml, '/admin', {
+        fetchImpl: (url) => String(url).includes('/api/admin/me')
+          ? Promise.resolve({ ok: false, status: 401, json: async () => ({}) })
+          : fetch(origin + String(url))
+      });
+      windows.push(delPage);
+      for (let i = 0; i < 40 && delPage.window.document.getElementById('loginPage').style.display !== 'flex'; i++) await wait(25);
+      const gw = delPage.window, gd = delPage.window.document;
+      const calls = [];
+      const orders = [
+        { id: 401, order_number: 'KAGE-DEL401', status: 'cancelled', customer_name: 'Gone Buyer', phone: '03002000401', email: 'gone@kage.test', total: 700, items: [], created_at: '2026-11-20 10:00:00' },
+        { id: 402, order_number: 'KAGE-DEL402', status: 'pending', customer_name: 'Keep Buyer', phone: '03002000402', email: 'keep@kage.test', total: 900, items: [], created_at: '2026-11-21 10:00:00' }
+      ];
+      let cancelledCount = 1;
+      let prepareStatus = 200;
+      let deleteStatus = 200;
+      gw.fetch = async (url, options = {}) => {
+        const u = String(url);
+        const method = String((options && options.method) || 'GET').toUpperCase();
+        calls.push({ u, method, body: options && options.body ? JSON.parse(options.body) : null });
+        if (u.includes('/api/admin/orders/count')) {
+          const isCancelled = u.includes('status=cancelled');
+          return { ok: true, status: 200, json: async () => ({ count: isCancelled ? cancelledCount : 2 }) };
+        }
+        if (u.includes('/api/admin/orders/backup/prepare')) {
+          if (prepareStatus !== 200) return { ok: false, status: prepareStatus, json: async () => ({ error: 'The backup could not be verified, so nothing was deleted.' }) };
+          return { ok: true, status: 200, json: async () => ({
+            token: 'tok-abc', count: 1, scope: 'cancelled',
+            files: {
+              csv: { name: 'kage-orders-backup-cancelled.csv', content: '\uFEFForder_number\nKAGE-DEL401\n' },
+              json: { name: 'kage-orders-backup-cancelled.json', content: '{"orders":[]}' }
+            }
+          }) };
+        }
+        if (u === '/api/orders/cancelled' && method === 'DELETE') {
+          return { ok: deleteStatus === 200, status: deleteStatus, json: async () => (deleteStatus === 200
+            ? { cleared: 1, restoredOrders: 0, restoredLines: 0 }
+            : { error: 'The orders changed after the backup was prepared. Nothing was deleted — prepare a fresh backup.', deleted: 0 }) };
+        }
+        if (/^\/api\/orders\/\d+$/.test(u) && method === 'DELETE') {
+          return { ok: deleteStatus === 200, status: deleteStatus, json: async () => (deleteStatus === 200
+            ? { cleared: 1, orderNumber: 'KAGE-DEL401', restoredOrders: 0, restoredLines: 0 }
+            : { error: 'The orders changed after the backup was prepared. Nothing was deleted — prepare a fresh backup.', deleted: 0 }) };
+        }
+        if (u === '/api/orders/all' && method === 'DELETE') {
+          return { ok: deleteStatus === 200, status: deleteStatus, json: async () => (deleteStatus === 200
+            ? { cleared: 2, restoredOrders: 1, restoredLines: 2 }
+            : { error: 'The orders changed after the backup was prepared. Nothing was deleted — prepare a fresh backup.', deleted: 0 }) };
+        }
+        return { ok: true, status: 200, json: async () => ({}) };
+      };
+      gw.eval('allOrders = ' + JSON.stringify(orders) + '; orderTotal = 2; orderHasMore = false; orderStatusCounts = {cancelled:1, pending:1}; filterOrders()');
+      // Record the real download clicks instead of letting jsdom attempt a
+      // navigation it does not implement (the file contents are asserted from
+      // the fetched prepare response, not from the anchor).
+      const downloads = recordDownloads(gw);
+
+      // --- Delete cancelled: its own entry point, live count, phrase gate ---
+      const toolbarBtn = gd.querySelector('.order-filter-toolbar [data-action="open-delete-cancelled"]');
+      assert.ok(toolbarBtn, 'the orders toolbar has a delete-cancelled action');
+      await gw.eval('refreshCancelledCount()');
+      await new Promise(r => setTimeout(r, 40));
+      assert.equal(toolbarBtn.disabled, false, 'the action is enabled while cancelled orders exist');
+      assert.match(toolbarBtn.getAttribute('title'), /Delete 1 cancelled order/);
+      toolbarBtn.focus();
+      toolbarBtn.click();
+      await new Promise(r => setTimeout(r, 60));
+      const cModal = gd.getElementById('deleteCancelledModal');
+      assert.equal(cModal.hidden, false);
+      assert.match(gd.getElementById('deleteCancelledCount').textContent, /delete 1 cancelled order/, 'the modal states the live count');
+      assert.equal(gd.activeElement.id, 'deleteCancelledPhrase', 'focus moves into the new modal');
+      assert.equal(gd.getElementById('deleteCancelledSubmit').disabled, true);
+      // Phrase alone is not enough: the backup has not been downloaded.
+      const cPhrase = gd.getElementById('deleteCancelledPhrase');
+      cPhrase.value = 'DELETE CANCELLED ORDERS';
+      cPhrase.dispatchEvent(new gw.Event('input', { bubbles: true }));
+      assert.equal(gd.getElementById('deleteCancelledSubmit').disabled, true, 'no deletion before the backup download');
+      // The buttons are disabled by design; prove the handler itself also
+      // refuses (a stale DOM / scripted click must not reach the server).
+      await gw.eval('confirmDeleteFlow("cancelled")');
+      assert.equal(calls.filter(c => c.u === '/api/orders/cancelled').length, 0);
+      assert.match(gd.getElementById('deleteCancelledError').textContent, /Download the backup first/);
+
+      // A failed backup leaves everything locked and says so in plain words.
+      prepareStatus = 500;
+      gd.getElementById('deleteCancelledBackupBtn').click();
+      await new Promise(r => setTimeout(r, 40));
+      assert.match(gd.getElementById('deleteCancelledBackupStatus').textContent, /could not be verified, so nothing was deleted/i);
+      assert.equal(gd.getElementById('deleteCancelledSubmit').disabled, true, 'a failed backup never unlocks the delete');
+      assert.equal(calls.filter(c => c.u === '/api/orders/cancelled').length, 0);
+      prepareStatus = 200;
+
+      // A successful prepare sends the scope and returns a token.
+      gd.getElementById('deleteCancelledBackupBtn').click();
+      await new Promise(r => setTimeout(r, 40));
+      const prepareCall = calls.find(c => c.method === 'POST' && c.u.includes('/api/admin/orders/backup/prepare'));
+      assert.ok(prepareCall, 'step 1 posts to the prepare endpoint');
+      assert.deepEqual(prepareCall.body, { scope: 'cancelled', orderId: null });
+      assert.match(gd.getElementById('deleteCancelledBackupStatus').textContent, /Backup ready/, 'the admin is told the backup is ready');
+      assert.ok(downloads.includes('kage-orders-backup-cancelled.csv'), 'the CSV is handed to the browser');
+      assert.ok(downloads.includes('kage-orders-backup-cancelled.json'), 'the JSON is handed to the browser');
+      assert.equal(gd.getElementById('deleteCancelledSubmit').disabled, false, 'the download unlocks the confirm button');
+      gd.getElementById('deleteCancelledPassword').value = 'admin-secret';
+      gd.getElementById('deleteCancelledSubmit').click();
+      await new Promise(r => setTimeout(r, 120));
+      const cancelledDelete = calls.find(c => c.method === 'DELETE' && c.u === '/api/orders/cancelled');
+      assert.ok(cancelledDelete, 'the token-gated DELETE is issued');
+      assert.deepEqual(cancelledDelete.body, { phrase: 'DELETE CANCELLED ORDERS', password: 'admin-secret', backupToken: 'tok-abc' });
+      assert.equal(cModal.hidden, true);
+      assert.match(gd.getElementById('adminToasts').textContent, /Deleted 1 order\. No stock was changed\./, 'the toast states the count and that stock is untouched');
+      // The list is refetched from the server, and an empty cancelled set
+      // disables the action instead of leaving a dead button.
+      cancelledCount = 0;
+      await new Promise(r => setTimeout(r, 60));
+      await gw.eval('refreshCancelledCount()');
+      const btnAfter = gd.querySelector('.order-filter-toolbar [data-action="open-delete-cancelled"]');
+      assert.equal(btnAfter.disabled, true, 'the action is disabled at zero cancelled orders');
+      assert.equal(btnAfter.getAttribute('aria-disabled'), 'true');
+
+      // --- A 409 (the set changed) must re-arm step 1, never retry blindly ---
+      cancelledCount = 2;
+      await gw.eval('refreshCancelledCount()');
+      gw.eval('openDeleteCancelledModal()');
+      await new Promise(r => setTimeout(r, 40));
+      gd.getElementById('deleteCancelledPhrase').value = 'DELETE CANCELLED ORDERS';
+      gd.getElementById('deleteCancelledPhrase').dispatchEvent(new gw.Event('input', { bubbles: true }));
+      gd.getElementById('deleteCancelledBackupBtn').click();
+      await new Promise(r => setTimeout(r, 40));
+      gd.getElementById('deleteCancelledPassword').value = 'admin-secret';
+      deleteStatus = 409;
+      gd.getElementById('deleteCancelledSubmit').click();
+      await new Promise(r => setTimeout(r, 120));
+      assert.equal(cModal.hidden, false, 'a refused deletion keeps the dialog open');
+      assert.match(gd.getElementById('deleteCancelledError').textContent, /Nothing was deleted/, 'the reason is shown verbatim');
+      assert.match(gd.getElementById('deleteCancelledBackupStatus').textContent, /download a fresh backup/);
+      assert.equal(gd.getElementById('deleteCancelledSubmit').disabled, true, 'the stale token cannot be reused');
+      assert.equal(gd.getElementById('deleteCancelledBackupBtn').disabled, false, 'step 1 is re-armed');
+      deleteStatus = 200;
+      gd.dispatchEvent(new gw.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      assert.equal(cModal.hidden, true, 'Escape closes without deleting');
+
+      // --- Clear all: same gate, but restores stock and reports it ---
+      const clearOpener = gd.querySelector('[data-action="open-clear-orders"]');
+      clearOpener.focus();
+      clearOpener.click();
+      const aModal = gd.getElementById('clearOrdersModal');
+      await new Promise(r => setTimeout(r, 40));
+      assert.match(gd.getElementById('clearOrdersCount').textContent, /delete 2 order/);
+      gd.getElementById('clearOrdersPhrase').value = 'DELETE ALL ORDERS';
+      gd.getElementById('clearOrdersPhrase').dispatchEvent(new gw.Event('input', { bubbles: true }));
+      assert.equal(gd.getElementById('clearOrdersSubmit').disabled, true, 'no backup means no delete');
+      gd.getElementById('clearOrdersBackupBtn').click();
+      await new Promise(r => setTimeout(r, 40));
+      assert.deepEqual(calls.filter(c => c.method === 'POST' && c.u.includes('/backup/prepare')).pop().body, { scope: 'all', orderId: null });
+      assert.equal(gd.getElementById('clearOrdersSubmit').disabled, false);
+      gd.getElementById('clearOrdersPassword').value = 'admin-secret';
+      gd.getElementById('clearOrdersSubmit').click();
+      await new Promise(r => setTimeout(r, 120));
+      const allDelete = calls.find(c => c.method === 'DELETE' && c.u === '/api/orders/all');
+      assert.ok(allDelete, 'clear-all carries the token too');
+      assert.deepEqual(allDelete.body, { phrase: 'DELETE ALL ORDERS', password: 'admin-secret', backupToken: 'tok-abc' });
+      assert.equal(aModal.hidden, true);
+      assert.match(gd.getElementById('adminToasts').textContent, /Deleted 2 orders\. Returned 2 units to stock across 1 active order\./);
+      assert.equal(gw.eval('allOrders.length'), 0, 'the cached order list is dropped after a wipe');
+      assert.equal(gw.eval('orderTotal'), 0);
+
+      // --- One cancelled order from the drawer ---
+      gw.eval('allOrders = ' + JSON.stringify(orders) + '; orderTotal = 2; orderHasMore = false; filterOrders()');
+      await gw.eval('renderOrderDrawer(401)');
+      const drawerHtml = gd.getElementById('orderDrawerBody').innerHTML;
+      assert.match(drawerHtml, /data-action="open-delete-order" data-id="401"/, 'a cancelled order offers a single delete');
+      assert.match(drawerHtml, /already returned when it was cancelled/);
+      gw.eval('renderOrderDrawer(402)');
+      assert.doesNotMatch(gd.getElementById('orderDrawerBody').innerHTML, /data-action="open-delete-order"/, 'live orders cannot be deleted');
+      assert.match(gd.getElementById('orderDrawerBody').textContent, /Only cancelled orders can be deleted/);
+      gw.eval('renderOrderDrawer(999)');
+      assert.match(gd.getElementById('orderDrawerBody').textContent, /Order not found/, 'a vanished order shows a graceful message');
+      assert.equal(gd.getElementById('orderDrawerTitle').textContent, 'Order not found');
+      gd.getElementById('orderDrawerBody').querySelector('[data-action="open-delete-order"]');
+      gw.eval('renderOrderDrawer(401)');
+      const deleteBtn = gd.getElementById('orderDrawerBody').querySelector('[data-action="open-delete-order"]');
+      deleteBtn.focus();
+      deleteBtn.click();
+      const sModal = gd.getElementById('deleteOrderModal');
+      assert.equal(sModal.hidden, false);
+      assert.match(gd.getElementById('deleteOrderSummary').textContent, /KAGE-DEL401/);
+      assert.equal(gd.activeElement.id, 'deleteOrderPhrase');
+      gd.getElementById('deleteOrderPhrase').value = 'DELETE CANCELLED ORDER';
+      gd.getElementById('deleteOrderPhrase').dispatchEvent(new gw.Event('input', { bubbles: true }));
+      gd.getElementById('deleteOrderBackupBtn').click();
+      await new Promise(r => setTimeout(r, 40));
+      assert.deepEqual(calls.filter(c => c.method === 'POST' && c.u.includes('/backup/prepare')).pop().body, { scope: 'single', orderId: 401 });
+      gd.getElementById('deleteOrderPassword').value = 'admin-secret';
+      gd.getElementById('deleteOrderSubmit').click();
+      await new Promise(r => setTimeout(r, 120));
+      const singleDelete = calls.find(c => c.method === 'DELETE' && c.u === '/api/orders/401');
+      assert.ok(singleDelete, 'the single-order delete hits /api/orders/:id');
+      assert.deepEqual(singleDelete.body, { phrase: 'DELETE CANCELLED ORDER', password: 'admin-secret', backupToken: 'tok-abc' });
+      assert.equal(sModal.hidden, true);
+      assert.match(gd.getElementById('adminToasts').textContent, /Deleted cancelled order KAGE-DEL401\. No stock was changed\./);
+
+      // Markup + keyboard contract.
+      const adminMarkup = readFileSync(join(__dirname, '..', 'public', 'admin.html'), 'utf8');
+      assert.match(adminMarkup, /id="deleteCancelledModal"[^>]*role="dialog"|role="dialog"[^>]*aria-labelledby="deleteCancelledTitle"/, 'the new modal is a labelled dialog');
+      assert.match(adminMarkup, /aria-labelledby="deleteCancelledTitle"/);
+      assert.match(adminMarkup, /aria-describedby="deleteCancelledHelp"/);
+      assert.match(adminMarkup, /<label for="deleteCancelledPhrase">[\s\S]{0,80}DELETE CANCELLED ORDERS/, 'the phrase input has a real label');
+      assert.match(adminMarkup, /<label for="deleteCancelledPassword">Admin password<\/label>/);
+      assert.match(adminMarkup, /aria-labelledby="deleteOrderTitle"/);
+      assert.doesNotMatch(adminMarkup, /onclick=/, 'no inline handlers (CSP-safe)');
+      const bundle = readFileSync(join(__dirname, '..', 'public', 'admin.js'), 'utf8');
+      assert.match(bundle, /function closeDeleteFlow/, 'the modal focus is returned by one shared close');
+      assert.match(bundle, /state\.returnFocus\.focus\(\)/, 'focus returns to the opener');
+      assert.match(bundle, /if \(res\.status === 409\)/, 'a changed set re-arms the backup step');
+      console.log('✅ Backup-first deletion: token gate, 409 re-arm, cancelled and single flows');
     }
 
     // Shared nav order/routes, mobile panel contract, and admin entry points.

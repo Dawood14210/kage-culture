@@ -32,6 +32,37 @@ earlyFetch('/api/products');
 earlyFetch('/api/category-cards');
 earlyFetch('/api/reviews/featured');
 
+// ================================================================
+// Review-email deep link (Task 1): /product/<id>?review=1&order=<NUMBER>
+// ----------------------------------------------------------------
+// Captured HERE, as the first thing the bundle does, because SPA routing
+// rewrites location later and the parameters would be lost. The values are
+// parsed once, sanitised hard (order numbers are A-Z/0-9/dash, max 40 chars)
+// and only ever written with .value / .textContent — never into markup, so a
+// crafted link cannot inject anything (no XSS). Remembering it in memory (not
+// sessionStorage) keeps a later refresh a normal product visit.
+// ================================================================
+var REVIEW_DEEP_LINK = (function () {
+  try {
+    var params = new URLSearchParams(window.location.search || '');
+    // Only the exact review-email marker is honoured.
+    if (params.get('review') !== '1') return null;
+    var pathMatch = /^\/product\/(\d{1,16})\/?$/.exec(window.location.pathname || '');
+    if (!pathMatch) return null;
+    // Strict shape first: a genuine order number is A-Z / 0-9 / dash only,
+    // 3-40 characters. Anything that would need characters stripped (markup,
+    // spaces, phone-like values with +) is rejected outright — the deep link
+    // only ever fires for a well-formed number, never for a "cleaned up"
+    // attacker string. The sanitiser stays available for user typing.
+    var raw = String(params.get('order') || '').trim().toUpperCase();
+    if (!/^[A-Z0-9][A-Z0-9-]{2,39}$/.test(raw)) return null;
+    return { productId: Number(pathMatch[1]), orderNumber: sanitizeOrderNumberInput(raw) };
+  } catch (e) { return null; }
+})();
+function sanitizeOrderNumberInput(value) {
+  return String(value == null ? '' : value).toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 40);
+}
+
       // Marquee top-up: the loop is seamless only while one group is at least
       // as wide as the viewport (the track shows group N while group N+1 slides
       // in). On very wide screens, clone items into BOTH groups until that
@@ -1165,7 +1196,8 @@ earlyFetch('/api/reviews/featured');
       // Opening a category means "this category": the Category checkboxes
       // follow the route, so the panel never claims to be filtering by
       // something the grid is not. On "All" every category stays ticked.
-      filterState.cats = routeDefaultCategories();      syncFiltersToPanels();
+      filterState.cats = routeDefaultCategories();
+      syncFiltersToPanels();
       applyShopVisibility();
       const titles = { 'all':'FEATURED DROPS | NEW ARRIVALS','new':'NEW ARRIVALS','anime':'ANIME SHIRTS','graphic-tees':'GRAPHIC TEES','pants':'PANTS','sale':'ON SALE' };
 const descs = { 'all':'Every drop, every fit.','new':'Fresh ink, just dropped.','anime':'Anime-inspired art on premium cotton. Each piece is unique — one size, one chance.','graphic-tees':'Original graphic designs on premium cotton.','pants':'Relaxed, everyday fits to match the drops.','sale':'Limited-time markdowns. When it\'s gone, it\'s gone.' };
@@ -2042,6 +2074,51 @@ const descs = { 'all':'Every drop, every fit.','new':'Fresh ink, just dropped.',
       renderDetailTabs(p);
       setupGallerySwipe();
       renderDetailAvailability(p);
+      maybeApplyReviewDeepLink(p.id);
+    }
+
+    // ----------------------------------------------------------------
+    // Review-email deep link: scroll to the review form, open it, prefill the
+    // order number (the phone is ALWAYS typed by the customer — POST
+    // /api/reviews still verifies order + phone + delivered status). Runs once
+    // per product page load, only for the product the link named, and only
+    // when reviews can actually be left. Then the URL is cleaned to the
+    // canonical product URL so a copy/share/refresh has no personal query.
+    // ----------------------------------------------------------------
+    let reviewDeepLinkApplied = false;
+    function maybeApplyReviewDeepLink(productId) {
+      if (!REVIEW_DEEP_LINK || reviewDeepLinkApplied) return;
+      if (Number(productId) !== Number(REVIEW_DEEP_LINK.productId)) return;
+      if (reviewSettings.reviews_enabled === false) return;
+      const wrap = document.querySelector('#reviewsSection .review-form-wrap');
+      const form = document.querySelector('#reviewsSection .review-form');
+      const orderInput = document.getElementById('rvOrder');
+      if (!wrap || !form || !orderInput) return;
+      reviewDeepLinkApplied = true;
+      const section = document.getElementById('reviewsSection');
+      if (section) section.classList.remove('is-hidden');
+      wrap.classList.add('review-cta-active');
+      orderInput.value = REVIEW_DEEP_LINK.orderNumber;
+      const headline = wrap.querySelector('h4');
+      if (headline) headline.textContent = 'Leave a Review';
+      const note = document.createElement('p');
+      note.className = 'review-cta-note';
+      note.setAttribute('role', 'status');
+      note.textContent = 'Order ' + REVIEW_DEEP_LINK.orderNumber + ' is filled in below. Enter the phone number you ordered with, then tap a star.';
+      wrap.insertBefore(note, form);
+      // Reveal the form first, then scroll and focus it — on a phone the
+      // keyboard would otherwise cover the field it just scrolled to.
+      const phoneInput = document.getElementById('rvPhone');
+      const target = (phoneInput && reviewSettings.reviews_require_order !== false) ? phoneInput : orderInput;
+      if (target && typeof target.focus === 'function') {
+        try { target.focus({ preventScroll: true }); } catch (e) { target.focus(); }
+      }
+      if (wrap.scrollIntoView) wrap.scrollIntoView({ block: 'start' });
+      // Canonical, indexable URL from here on: drop ?review=&order=.
+      try {
+        const clean = routeFor('product');
+        if (clean && clean !== location.pathname + location.search) history.replaceState(null, '', clean);
+      } catch (e) { /* history is best-effort */ }
     }
 
     // Fabric & Care / Fit Guide are per product: one <li> per line the admin

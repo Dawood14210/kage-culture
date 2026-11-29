@@ -57,12 +57,33 @@ function checkAdminOverlays() {
   assert.ok(clearModal && clearModal.hidden, 'the destructive settings dialog also starts hidden');
   const clearDialog = clearModal.querySelector('[role="dialog"]');
   assert.equal(clearDialog.getAttribute('aria-modal'), 'true');
-  assert.ok(clearModal.querySelector('[data-action="download-order-backup"]'), 'a backup is downloadable before the wipe');
+  assert.ok(clearModal.querySelector('[data-action="prepare-order-backup"][data-scope="all"]'), 'a backup is downloadable before the wipe');
   for (const id of ['clearOrdersPhrase', 'clearOrdersPassword']) {
     const field = clearModal.querySelector('#' + id);
     assert.ok(field && clearDialog.querySelector(`label[for="${id}"]`), `${id} has a real label`);
   }
   assert.equal(clearModal.querySelector('#clearOrdersSubmit').disabled, true, 'delete stays disabled until the phrase is typed');
+  // Task 2: the cancelled-only dialog is a second, separately-labelled gate.
+  const cancelledModal = doc.getElementById('deleteCancelledModal');
+  assert.ok(cancelledModal && cancelledModal.hidden, 'the delete-cancelled dialog also starts hidden');
+  const cancelledDialog = cancelledModal.querySelector('[role="dialog"]');
+  assert.equal(cancelledDialog.getAttribute('aria-modal'), 'true');
+  assert.ok(doc.getElementById(cancelledDialog.getAttribute('aria-labelledby')), 'it has a real heading name');
+  assert.ok(doc.getElementById(cancelledDialog.getAttribute('aria-describedby')), 'and a real description');
+  for (const id of ['deleteCancelledCount', 'deleteCancelledBackupStatus']) {
+    const status = cancelledModal.querySelector('#' + id);
+    assert.ok(status && status.getAttribute('role') === 'status', `${id} is announced`);
+  }
+  for (const id of ['deleteCancelledPhrase', 'deleteCancelledPassword']) {
+    assert.ok(cancelledModal.querySelector('#' + id) && cancelledDialog.querySelector(`label[for="${id}"]`), `${id} has a real label`);
+  }
+  assert.equal(cancelledModal.querySelector('#deleteCancelledSubmit').disabled, true, 'the cancelled delete also starts disabled');
+  const singleModal = doc.getElementById('deleteOrderModal');
+  assert.ok(singleModal && singleModal.hidden, 'the single-order dialog starts hidden');
+  assert.equal(singleModal.querySelector('[role="dialog"]').getAttribute('aria-modal'), 'true');
+  assert.ok(singleModal.querySelector('#deleteOrderPhrase') && singleModal.querySelector('label[for="deleteOrderPhrase"]'), 'the single phrase has a real label');
+  const toolbarDelete = doc.querySelector('.order-filter-toolbar [data-action="open-delete-cancelled"]');
+  assert.ok(toolbarDelete && toolbarDelete.tagName === 'BUTTON', 'the cancelled delete is a real button in the toolbar');
   assert.ok(drawer && drawer.hidden, 'the order drawer starts hidden and out of the tab order');
   assert.equal(drawer.getAttribute('role'), 'dialog');
   assert.equal(drawer.getAttribute('aria-modal'), 'true');
@@ -72,7 +93,7 @@ function checkAdminOverlays() {
   assert.ok(confirm && confirm.hidden, 'the in-page confirm dialog starts hidden');
   assert.equal(confirm.querySelector('[role="dialog"]').getAttribute('aria-modal'), 'true');
   assert.ok(toasts && toasts.getAttribute('role') === 'status' && toasts.getAttribute('aria-live') === 'polite', 'toasts are announced politely');
-  console.log('✅ admin overlays: drawer, both confirm dialogs, backup control and toast stack have names, roles and hidden start states');
+  console.log('✅ admin overlays: drawer, confirm + both deletion dialogs, backup control and toast stack have names, roles and hidden start states');
   return { drawer: drawer.outerHTML.replace(' hidden', ''), toasts: toasts.outerHTML };
 }
 

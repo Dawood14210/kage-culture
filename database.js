@@ -624,6 +624,10 @@ async function createSchema(exec) {
       items_json TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'pending',
       customer_id INTEGER DEFAULT NULL,
+      -- Timestamp of the ONE delivered-status review invitation email. NULL
+      -- means "never invited"; the value is written only after the provider
+      -- accepted the send, so re-delivering an order never mails twice.
+      review_invite_sent_at DATETIME DEFAULT NULL,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     )
   `);
@@ -728,6 +732,8 @@ const ADDITIVE_COLUMN_MIGRATIONS = [
   ['orders', 'cod_confirmed', 'INTEGER DEFAULT 0'],
   ['orders', 'shipping_pending', 'INTEGER NOT NULL DEFAULT 0'],
   ['orders', 'customer_id', 'INTEGER DEFAULT NULL'],
+  // orders: the one-shot delivered review invitation (Task 1, 2026-11-29).
+  ['orders', 'review_invite_sent_at', 'DATETIME DEFAULT NULL'],
   // customers: order history is gated on a verified email.
   ['customers', 'email_verified', 'INTEGER DEFAULT 0'],
   // reviews: per-device visibility of a reviewer's own pending review.

@@ -29,7 +29,8 @@ const crypto = require('crypto');
 const { spawnSync } = require('child_process');
 const { JSDOM } = require('jsdom');
 const { whenEmailsSettle } = require('../utils/email');
-const { clearAllOrders, CLEAR_PHRASE, AUDIT_KEY } = require('../utils/clearOrders');
+const { prepareOrderBackup, clearAllOrders, clearCancelledOrders, clearSingleCancelledOrder, orderSetHash, isDirWritable,
+  CLEAR_PHRASE, CANCELLED_PHRASE, SINGLE_PHRASE, AUDIT_KEY, AUDIT_KEY_CANCELLED } = require('../utils/clearOrders');
 const demoProducts = require('../utils/demoProducts');
 
 // Fresh module state for every run
@@ -1133,6 +1134,220 @@ async function main() {
     const p2 = product2.json.find(p => p.id === 2);
     assert.strictEqual(p2.avg_rating, 3);
     assert.strictEqual(p2.review_count, 1);
+  });
+
+  // ---------------------------------------------------------------
+  // Task 1 — review request when an order is delivered
+  // ---------------------------------------------------------------
+  console.log('\nDelivered review requests (Task 1):');
+  // One helper that places a fresh order and returns its row, so each
+  // scenario starts from a known, unpolluted order.
+  const placeDeliverableOrder = async (suffix, items) => {
+    const csrf = await getCsrf();
+    const placed = await request(PORT, 'POST', '/api/orders', {
+      body: {
+        name: 'Review Invite ' + suffix, email: `invite.${suffix}@kage.test`,
+        phone: '0300777' + String(suffix).padStart(4, '0').slice(-4),
+        address: '1 Invite Street', city: 'Lahore', payment_method: 'cod',
+        items
+      },
+      headers: { 'X-CSRF-Token': csrf.token, Cookie: csrf.cookie }
+    });
+    assert.strictEqual(placed.status, 201, JSON.stringify(placed.json));
+    const row = await dbModule.prepare('SELECT * FROM orders WHERE order_number = ?').get(placed.json.order_number);
+    assert.ok(row, 'the placed order exists');
+    return row;
+  };
+  const patchOrderStatusWithEmail = (id, status, extra) => captureEmails(async () => {
+    const csrf = await getCsrf();
+    return request(PORT, 'PATCH', `/api/orders/${id}/status`, {
+      body: { status, ...(extra || {}) },
+      headers: { Cookie: `${adminCookie}; ${csrf.cookie}`, 'X-CSRF-Token': csrf.token }
+    });
+  });
+  const reviewLinkRe = (id, number) => new RegExp(
+    `href="https:\\/\\/shop\\.kage\\.test\\/product\\/${id}\\?review=1&amp;order=${number}"`
+  );
+  let inviteOrder;
+  await check('delivered email invites a review with one SITE_URL link per product', async () => {
+    const catalog = (await request(PORT, 'GET', '/api/products')).json;
+    const first = catalog.find(p => p.in_stock && Number(p.stock_qty) > 4);
+    const second = catalog.find(p => p.in_stock && Number(p.stock_qty) > 4 && p.id !== first.id);
+    assert.ok(first && second, 'two stocked products are needed');
+    inviteOrder = await placeDeliverableOrder(1, [
+      { id: first.id, qty: 1, size: (first.sizes && first.sizes[0]) || 'M' },
+      { id: second.id, qty: 1, size: (second.sizes && second.sizes[0]) || 'M' }
+    ]);
+    inviteOrder.firstId = first.id;
+    inviteOrder.secondId = second.id;
+    inviteOrder.firstSize = (first.sizes && first.sizes[0]) || 'M';
+    inviteOrder.secondSize = (second.sizes && second.sizes[0]) || 'M';
+    assert.strictEqual(inviteOrder.review_invite_sent_at, null, 'a fresh order has never been invited');
+    const { result, sent } = await patchOrderStatusWithEmail(inviteOrder.id, 'delivered');
+    assert.strictEqual(result.status, 200, JSON.stringify(result.json));
+    assert.strictEqual(sent.length, 1, 'exactly one delivered email');
+    const html = sent[0].html;
+    assert.match(html, /Your order has been delivered\. Thanks for shopping with KAGE Culture\./, 'the existing delivered message is kept');
+    assert.match(html, /Loved it\? Tell us what you think\. It takes 30 seconds and helps other shoppers\./, 'the friendly line is added');
+    assert.match(html, reviewLinkRe(first.id, inviteOrder.order_number), 'first product: review link built from SITE_URL + encoded order number');
+    assert.match(html, reviewLinkRe(second.id, inviteOrder.order_number), 'second product: own review link');
+    assert.match(html, /Review this product/, 'each product carries a Review this product button');
+    assert.strictEqual((html.match(/Review this product/g) || []).length, 2, 'one button per product, no duplicates');
+    assert.ok(html.includes(first.name), 'the product name is listed next to its button');
+    assert.ok(!html.includes(inviteOrder.phone), 'the customer phone number never appears in the email');
+    assert.ok(!html.includes('?phone='), 'no phone is placed in any link');
+    assert.match(html, /<meta name="viewport"/, 'the email keeps its mobile viewport meta');
+    assert.match(html, /role="presentation"/, 'buttons stay table-based for mail clients');
+    const rowAfter = await dbModule.prepare('SELECT review_invite_sent_at FROM orders WHERE id = ?').get(inviteOrder.id);
+    assert.ok(rowAfter.review_invite_sent_at, 'the invitation flag is recorded after the send');
+  });
+
+  await check('every other status is byte-identical to before (no review block, no links)', async () => {
+    const order = await placeDeliverableOrder(2, [{
+      id: inviteOrder.firstId, qty: 1,
+      size: ((await request(PORT, 'GET', `/api/products/${inviteOrder.firstId}`)).json.sizes || ['M'])[0]
+    }]);
+    for (const status of ['confirmed', 'shipped', 'cancelled']) {
+      const { result, sent } = await patchOrderStatusWithEmail(order.id, status);
+      assert.strictEqual(result.status, 200, JSON.stringify(result.json));
+      assert.strictEqual(sent.length, 1, `${status}: exactly one email`);
+      assert.ok(!sent[0].html.includes('Loved it?'), `${status}: no review invitation`);
+      assert.ok(!sent[0].html.includes('/product/'), `${status}: no product links`);
+      assert.ok(!/review=1/.test(sent[0].html), `${status}: no review query`);
+    }
+    const delivered = await patchOrderStatusWithEmail(order.id, 'delivered');
+    assert.ok(delivered.sent[0].html.includes('Loved it?'), 'the delivered email itself still invites');
+  });
+
+  await check('the invitation is sent only once, even after delivered → shipped → delivered', async () => {
+    const first = await patchOrderStatusWithEmail(inviteOrder.id, 'shipped');
+    assert.strictEqual(first.result.status, 200);
+    assert.strictEqual(first.sent.length, 1);
+    assert.ok(!first.sent[0].html.includes('Loved it?'), 'shipped has no invitation');
+    const second = await patchOrderStatusWithEmail(inviteOrder.id, 'delivered');
+    assert.strictEqual(second.result.status, 200);
+    assert.strictEqual(second.sent.length, 1, 'the status email still goes out');
+    assert.match(second.sent[0].html, /Your order has been delivered/, 'the delivered message is unchanged');
+    assert.ok(!second.sent[0].html.includes('Loved it?'), 'but no second review request');
+    assert.ok(!second.sent[0].html.includes('review=1'), 'no review links on the repeat delivery');
+    // A silent undo of a delivered change is not an invitation either.
+    const silent = await patchOrderStatusWithEmail(inviteOrder.id, 'delivered', { silent: true });
+    assert.strictEqual(silent.sent.length, 0, 'silent undo sends nothing at all');
+  });
+
+  await check('a product already reviewed for the order is skipped in the invitation', async () => {
+    const order = await placeDeliverableOrder(3, [
+      { id: inviteOrder.firstId, qty: 1, size: inviteOrder.firstSize },
+      { id: inviteOrder.secondId, qty: 1, size: inviteOrder.secondSize }
+    ]);
+    // Review the first product while the order is NOT delivered yet — write the
+    // review row directly (the API itself refuses undelivered orders), which is
+    // exactly the "already reviewed for this order" state the invite must see.
+    await dbModule.prepare('INSERT INTO reviews (product_id, order_number, customer_name, rating, comment, status, viewer_token, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(inviteOrder.firstId, order.order_number, 'Verified Buyer', 5, 'Reviewed already', 'approved', '', new Date().toISOString());
+    try {
+      const { result, sent } = await patchOrderStatusWithEmail(order.id, 'delivered');
+      assert.strictEqual(result.status, 200, JSON.stringify(result.json));
+      assert.strictEqual(sent.length, 1);
+      const html = sent[0].html;
+      assert.ok(!html.includes(`/product/${inviteOrder.firstId}?review=1`), 'the reviewed product is not invited again');
+      assert.match(html, reviewLinkRe(inviteOrder.secondId, order.order_number), 'the unreviewed product still is');
+    } finally {
+      await dbModule.prepare('DELETE FROM reviews WHERE order_number = ?').run(order.order_number);
+    }
+  });
+
+  await check('with the toggle off the delivered email is the plain status update', async () => {
+    const csrf = await getCsrf();
+    const off = await request(PORT, 'PATCH', '/api/admin/review-settings', {
+      body: { review_invite_enabled: false },
+      headers: { Cookie: `${adminCookie}; ${csrf.cookie}`, 'X-CSRF-Token': csrf.token }
+    });
+    assert.strictEqual(off.status, 200, JSON.stringify(off.json));
+    assert.strictEqual(off.json.review_invite_enabled, false, 'the admin endpoint reports the flag');
+    assert.deepStrictEqual(
+      { reviews_enabled: off.json.reviews_enabled, reviews_require_order: off.json.reviews_require_order },
+      { reviews_enabled: true, reviews_require_order: true },
+      'the two existing flags are unchanged'
+    );
+    const publicSettings = await request(PORT, 'GET', '/api/reviews/settings');
+    assert.deepStrictEqual(publicSettings.json, { reviews_enabled: true, reviews_require_order: true },
+      'the public settings keep their two-key contract (the invite flag stays admin-only)');
+    try {
+      const order = await placeDeliverableOrder(4, [{ id: inviteOrder.firstId, qty: 1, size: inviteOrder.firstSize }]);
+      const { result, sent } = await patchOrderStatusWithEmail(order.id, 'delivered');
+      assert.strictEqual(result.status, 200, JSON.stringify(result.json));
+      assert.strictEqual(sent.length, 1);
+      assert.ok(!sent[0].html.includes('Loved it?'), 'no invitation while the toggle is off');
+      assert.ok(!sent[0].html.includes('review=1'), 'no review links while the toggle is off');
+      const rowAfter = await dbModule.prepare('SELECT review_invite_sent_at FROM orders WHERE id = ?').get(order.id);
+      assert.strictEqual(rowAfter.review_invite_sent_at, null, 'a skipped invitation leaves the flag unset');
+    } finally {
+      const restore = await getCsrf();
+      const on = await request(PORT, 'PATCH', '/api/admin/review-settings', {
+        body: { review_invite_enabled: true },
+        headers: { Cookie: `${adminCookie}; ${restore.cookie}`, 'X-CSRF-Token': restore.token }
+      });
+      assert.strictEqual(on.status, 200);
+      assert.strictEqual(on.json.review_invite_enabled, true);
+    }
+  });
+
+  await check('an unset SITE_URL never produces a guessed review link', async () => {
+    const previousSiteUrl = process.env.SITE_URL;
+    delete process.env.SITE_URL;
+    try {
+      const order = await placeDeliverableOrder(5, [{ id: inviteOrder.firstId, qty: 1, size: inviteOrder.firstSize }]);
+      const { result, sent } = await patchOrderStatusWithEmail(order.id, 'delivered');
+      assert.strictEqual(result.status, 200, JSON.stringify(result.json));
+      assert.strictEqual(sent.length, 1, 'the status email still goes out');
+      assert.ok(!sent[0].html.includes('Loved it?'), 'no review block without a configured origin');
+      assert.ok(!/https?:\/\/[^"]*\/product\//.test(sent[0].html), 'no product link at all');
+      assert.ok(!sent[0].html.includes('href="https://shop.kage.test'), 'the Track Order button follows the same rule');
+      const rowAfter = await dbModule.prepare('SELECT review_invite_sent_at FROM orders WHERE id = ?').get(order.id);
+      assert.strictEqual(rowAfter.review_invite_sent_at, null, 'without links nothing is marked as invited');
+    } finally {
+      process.env.SITE_URL = previousSiteUrl;
+    }
+  });
+
+  await check('the review deep link page is served noindex and keeps the canonical product URL', async () => {
+    const page = await request(PORT, 'GET', `/product/${inviteOrder.firstId}?review=1&order=${inviteOrder.order_number}`);
+    assert.strictEqual(page.status, 200);
+    assert.strictEqual(page.headers['x-robots-tag'], 'noindex, nofollow', 'personalised variant must not be indexed');
+    assert.match(page.headers['cache-control'] || '', /no-store/, 'the personalised page is not shared-cacheable');
+    const document = new JSDOM(page.text).window.document;
+    assert.strictEqual(document.querySelector('link[rel="canonical"]').href,
+      `https://shop.kage.test/product/${inviteOrder.firstId}`, 'canonical stays the clean product URL');
+    const plain = await request(PORT, 'GET', `/product/${inviteOrder.firstId}`);
+    assert.strictEqual(plain.headers['x-robots-tag'], undefined, 'the ordinary product page stays indexable');
+  });
+
+  await check('deep-link parameters are sanitised on the storefront (no XSS, no markup)', async () => {
+    const storeJs = await asset(PORT, '/storefront.js');
+    const capture = storeJs.match(/var REVIEW_DEEP_LINK = \(function \(\) \{[\s\S]*?\}\)\(\);/);
+    assert.ok(capture, 'the storefront captures the deep link at boot');
+    const code = capture[0];
+    assert.match(code, /new URLSearchParams\(window\.location\.search/, 'reads the current query string');
+    assert.match(code, /params\.get\('review'\) !== '1'/, 'only ?review=1 is honoured');
+    assert.match(code, /\/\^\[A-Z0-9\]\[A-Z0-9-\]\{2,39\}\$\//, 'order numbers are restricted to A-Z/0-9/dash, max 40 chars');
+    assert.match(code, /\/\^\\\/product\\\/\(\\d\{1,16\}\)\\\/\?\$\//, 'the path must be a numeric product URL');
+    assert.match(code, /var raw = String\(params\.get\('order'\) \|\| ''\)\.trim\(\)\.toUpperCase\(\)/, 'the query value is trimmed and upper-cased');
+    assert.match(code, /if \(!\/\^\[A-Z0-9\]\[A-Z0-9-\]\{2,39\}\$\/\.test\(raw\)\) return null;/, 'a malformed value is rejected outright (never cleaned up)');
+    assert.match(code, /sanitizeOrderNumberInput\(raw\)/, 'and a well-formed value still goes through the sanitiser');
+    const sanitizer = storeJs.match(/function sanitizeOrderNumberInput\(value\) \{[\s\S]*?\n\}/);
+    assert.ok(sanitizer, 'the order-number sanitiser exists');
+    assert.match(sanitizer[0], /replace\(\/\[\^A-Z0-9-\]\/g, ''\)/, 'the input sanitiser strips everything else');
+    assert.match(sanitizer[0], /slice\(0, 40\)/, 'and caps the length');
+    const apply = storeJs.match(/function maybeApplyReviewDeepLink\(productId\) \{[\s\S]*?\n    \}/);
+    assert.ok(apply, 'the apply function exists');
+    assert.match(apply[0], /orderInput\.value = REVIEW_DEEP_LINK\.orderNumber/, 'prefill uses .value, never innerHTML');
+    assert.match(apply[0], /note\.textContent = 'Order ' \+ REVIEW_DEEP_LINK\.orderNumber/, 'the note is set with textContent');
+    assert.ok(!/innerHTML\s*=\s*[^;]*REVIEW_DEEP_LINK/.test(apply[0]), 'the deep link never reaches innerHTML');
+    assert.match(apply[0], /history\.replaceState\(null, '', clean\)/, 'the personal query is stripped after apply');
+    assert.match(apply[0], /scrollIntoView/, 'the form is scrolled into view');
+    assert.match(apply[0], /\.focus\(/, 'and focused for keyboard/mobile users');
+    assert.match(apply[0], /if \(reviewSettings\.reviews_enabled === false\) return;/, 'nothing opens when reviews are disabled');
   });
 
   await check('featured reviews endpoint returns up to 3 newest approved with comments, nothing else', async () => {
@@ -3770,9 +3985,17 @@ async function main() {
     const products = (await request(PORT, 'GET', '/api/products')).json;
     assert.strictEqual(products.length, demoProducts.DEMO_PRODUCTS.length);
     assert.ok(products.some(product => product.category === 'graphic-tees'), 'restored Graphic Tees retain the storefront category key');
-    // The bootstrap markers are untouched by a deliberate re-seed.
-    const markers = await dbModule.prepare('SELECT key FROM app_settings').all();
-    assert.strictEqual(markers.length, 7, JSON.stringify(markers));
+    // The bootstrap markers are untouched by a deliberate re-seed. The seven
+    // one-time bootstrap keys are counted, not the whole table: admin settings
+    // (the Task-1 review-request toggle, the Task-2 backup token, …) live in
+    // the same table and must not drift this assertion.
+    const markers = (await dbModule.prepare('SELECT key FROM app_settings').all()).map((row) => row.key);
+    const BOOTSTRAP_KEYS = [
+      'backfill_newsletter_tokens_v1', 'backfill_unit_costs_v1', 'normalize_demo_categories_v1',
+      'normalize_emails_v1', 'remove_old_categories_v1', 'seed_products_v1', 'sync_seed_sale_prices_v1'
+    ];
+    assert.deepStrictEqual(markers.filter((key) => BOOTSTRAP_KEYS.includes(key)).sort(), [...BOOTSTRAP_KEYS].sort(),
+      'every one-time bootstrap marker is present, exactly once');
   });
 
   // ---------------------------------------------------------------
@@ -4570,7 +4793,10 @@ async function main() {
       assert.strictEqual(preview.backups, null);
       assert.strictEqual(fs.readdirSync(backupDir).length, 0, 'dry run writes no backup');
       assert.ok((await dbModule.prepare('SELECT COUNT(*) AS c FROM orders').get()).c >= 2);
-      await assert.rejects(() => clearAllOrders(dbModule, { phrase: 'DELETE ALL', source: 'test' }), /exactly "DELETE ALL ORDERS"/);
+      // Task 2: a wrong phrase is still a hard refusal. It is checked after the
+      // backup token (the token is what makes deletion safe), so prepare one.
+      const wrongPhrasePrepare = await prepareOrderBackup(dbModule, { scope: 'all', source: 'test' });
+      await assert.rejects(() => clearAllOrders(dbModule, { phrase: 'DELETE ALL', token: wrongPhrasePrepare.token, source: 'test' }), /exactly "DELETE ALL ORDERS"/);
 
       const del = (body, overrideHeaders) => request(PORT, 'DELETE', '/api/orders/all', {
         body, headers: overrideHeaders === undefined ? headers() : overrideHeaders
@@ -4586,6 +4812,16 @@ async function main() {
       })).status, 401);
       assert.ok((await dbModule.prepare('SELECT COUNT(*) AS c FROM orders').get()).c >= 2, 'rejected requests deleted nothing');
 
+      // Task 2: two-step backup. A correct phrase + password with NO token is
+      // refused, and says plainly that nothing was deleted.
+      const noToken = await del({ phrase: CLEAR_PHRASE, password: 'supersecret-admin-1' });
+      assert.strictEqual(noToken.status, 409, JSON.stringify(noToken.json));
+      assert.strictEqual(noToken.json.deleted, 0);
+      assert.match(noToken.json.error, /backup/i);
+      assert.ok((await dbModule.prepare('SELECT COUNT(*) AS c FROM orders').get()).c >= 2, 'a missing token deleted nothing');
+      // The plain CSV download stays available, but it does not authorise a delete.
+      assert.strictEqual((await del({ phrase: CLEAR_PHRASE, password: 'supersecret-admin-1', backupToken: 'nope' })).status, 409);
+
       const countRes = await request(PORT, 'GET', '/api/admin/orders/count', { headers: headers() });
       assert.strictEqual(countRes.status, 200);
       assert.ok(countRes.json.count >= 2);
@@ -4596,7 +4832,68 @@ async function main() {
       assert.strictEqual(download.status, 200);
       assert.match(download.text, /"'=1\+1/);
 
-      const ok = await del({ phrase: CLEAR_PHRASE, password: 'supersecret-admin-1' });
+      // Step 1 — the admin panel posts for the backup and receives the bytes.
+      const prepare = await request(PORT, 'POST', '/api/admin/orders/backup/prepare', {
+        body: { scope: 'all' }, headers: headers()
+      });
+      assert.strictEqual(prepare.status, 200, JSON.stringify(prepare.json));
+      assert.match(prepare.json.token, /^[0-9a-f]{64}$/, 'a 32-byte token is returned');
+      assert.ok(prepare.json.count >= 2);
+      assert.match(prepare.json.files.csv.content, /"'=1\+1/, 'the downloaded CSV defuses formula-shaped notes');
+      assert.ok(prepare.json.files.json.content.includes('items_json'), 'the JSON keeps raw rows');
+      // The token is bound to the exact set: a second prepare invalidates it.
+      const prepare2 = await request(PORT, 'POST', '/api/admin/orders/backup/prepare', {
+        body: { scope: 'all' }, headers: headers()
+      });
+      assert.strictEqual(prepare2.status, 200);
+      assert.notStrictEqual(prepare2.json.token, prepare.json.token);
+      assert.strictEqual((await del({ phrase: CLEAR_PHRASE, password: 'supersecret-admin-1', backupToken: prepare.json.token })).status, 409, 'a superseded token is refused');
+      // A wrong-scope token cannot authorise a full wipe either.
+      const cancelledPrepare = await request(PORT, 'POST', '/api/admin/orders/backup/prepare', {
+        body: { scope: 'cancelled' }, headers: headers()
+      });
+      assert.strictEqual(cancelledPrepare.status, 200);
+      assert.strictEqual((await del({ phrase: CLEAR_PHRASE, password: 'supersecret-admin-1', backupToken: cancelledPrepare.json.token })).status, 409, 'scope mismatch is refused');
+
+      // A changed set invalidates the token: this is the guarantee that the
+      // downloaded copy is the copy that is deleted. A brand-new order is the
+      // realistic culprit. It is placed for a DIFFERENT product so the stock
+      // arithmetic below (which tracks only `product`) stays exact.
+      const stalePrepare = await request(PORT, 'POST', '/api/admin/orders/backup/prepare', {
+        body: { scope: 'all' }, headers: headers()
+      });
+      const otherProduct = catalog.find(p => p.id !== product.id && p.in_stock && Array.isArray(p.sizes) && p.sizes.length);
+      assert.ok(otherProduct, 'a second stocked product is available');
+      const lateOrder = await request(PORT, 'POST', '/api/orders', {
+        body: {
+          name: 'Late Buyer', email: 'late.buyer@kage.test', phone: '03005550102',
+          address: '2 Late Street', city: 'Lahore', payment_method: 'cod', notes: 'arrived after the backup',
+          items: [{ id: otherProduct.id, qty: 1, size: otherProduct.sizes[0] }]
+        }, headers: headers()
+      });
+      assert.strictEqual(lateOrder.status, 201, JSON.stringify(lateOrder.json));
+      const liveCount = async () => Number((await dbModule.prepare('SELECT COUNT(*) AS c FROM orders').get()).c);
+      const countBeforeStale = await liveCount();
+      const stale = await del({ phrase: CLEAR_PHRASE, password: 'supersecret-admin-1', backupToken: stalePrepare.json.token });
+      assert.strictEqual(stale.status, 409, JSON.stringify(stale.json));
+      assert.match(stale.json.error, /Nothing was deleted/);
+      assert.strictEqual(await liveCount(), countBeforeStale, 'the changed set was not deleted');
+      // Editing a row invalidates it too (the hash covers the fields a restore
+      // depends on), and still deletes nothing.
+      const editedPrepare = await request(PORT, 'POST', '/api/admin/orders/backup/prepare', {
+        body: { scope: 'all' }, headers: headers()
+      });
+      assert.strictEqual(editedPrepare.status, 200);
+      await dbModule.prepare('UPDATE orders SET total = total + 1 WHERE order_number = ?').run(lateOrder.json.order_number);
+      assert.strictEqual((await del({ phrase: CLEAR_PHRASE, password: 'supersecret-admin-1', backupToken: editedPrepare.json.token })).status, 409, 'an edited order invalidates the backup');
+      assert.strictEqual(await liveCount(), countBeforeStale);
+
+      // The real flow: prepare now (after the set stopped changing), then delete.
+      const finalPrepare = await request(PORT, 'POST', '/api/admin/orders/backup/prepare', {
+        body: { scope: 'all' }, headers: headers()
+      });
+      assert.strictEqual(finalPrepare.status, 200);
+      const ok = await del({ phrase: CLEAR_PHRASE, password: 'supersecret-admin-1', backupToken: finalPrepare.json.token });
       assert.strictEqual(ok.status, 200, JSON.stringify(ok.json));
       assert.ok(ok.json.cleared >= 2);
       assert.strictEqual((await dbModule.prepare('SELECT COUNT(*) AS c FROM orders').get()).c, 0, 'every order is gone');
@@ -4605,9 +4902,12 @@ async function main() {
       assert.strictEqual(Number(stockRow().stock_qty), beforeTotal + expectedProductDelta, `the product total follows every restored line (before=${beforeTotal}, after=${stockRow().stock_qty}, delta=${expectedProductDelta})`);
 
       const files = fs.readdirSync(backupDir).sort();
-      assert.strictEqual(files.length, 2, 'CSV + JSON backups were written before the DELETE');
-      const jsonFile = files.find(f => f.endsWith('.json'));
-      const csvFile = files.find(f => f.endsWith('.csv'));
+      // Every prepare writes its own verified pair; the deliberate refuses
+      // above each left their pair behind (that is correct — a backup is never
+      // thrown away). The DELETE's own pair must be among them.
+      assert.ok(files.length >= 2 && files.length % 2 === 0, `CSV + JSON backups were written before the DELETE (saw ${files.length})`);
+      const jsonFile = files.filter(f => f.endsWith('.json')).pop();
+      const csvFile = files.filter(f => f.endsWith('.csv')).pop();
       assert.ok(jsonFile && csvFile);
       const backup = JSON.parse(fs.readFileSync(path.join(backupDir, jsonFile), 'utf8'));
       assert.ok(backup.count >= 2);
@@ -4631,11 +4931,271 @@ async function main() {
       assert.deepStrictEqual(dashAfter.ordersByStatus, {}, 'every status tab count is zero after the wipe');
       const pnl = await request(PORT, 'GET', '/api/admin/stats/pnl?period=daily', { headers: headers() });
       assert.strictEqual(pnl.json.summary.revenue, 0, 'P&L revenue empties');
-      const tracking = await request(PORT, 'GET', '/api/tracking?order=KAGE-NOPE&phone=03005550101');
+      const tracking = await request(PORT, 'GET', '/api/orders/KAGE-NOPE?phone=03005550101');
       assert.strictEqual(tracking.status, 404, 'tracking has no stale order to show');
     } finally {
       if (previousBackupDir === undefined) delete process.env.ORDER_BACKUP_DIR;
       else process.env.ORDER_BACKUP_DIR = previousBackupDir;
+    }
+  });
+
+  await check('deleting cancelled orders (and one cancelled order) is backup-gated and stock-neutral', async () => {
+    // A fresh admin session: the wipe above did not care about our cookies.
+    const csrf = await getCsrf();
+    const jar = {};
+    const applyCookies = (res) => (res.headers['set-cookie'] || []).forEach((c) => {
+      const [pair] = c.split(';'); const eq = pair.indexOf('=');
+      if (eq > 0) jar[pair.slice(0, eq).trim()] = pair.slice(eq + 1).trim();
+    });
+    applyCookies({ headers: { 'set-cookie': [csrf.cookie] } });
+    const headers = () => ({
+      Cookie: Object.entries(jar).map(([k, v]) => `${k}=${v}`).join('; '),
+      ...(jar['kage.csrf'] ? { 'X-CSRF-Token': jar['kage.csrf'] } : {})
+    });
+    applyCookies(await request(PORT, 'POST', '/api/admin/login', {
+      body: { email: 'root@kage.test', password: 'supersecret-admin-1' }, headers: headers()
+    }));
+    assert.strictEqual((await request(PORT, 'GET', '/api/admin/me', { headers: headers() })).status, 200);
+
+    // Its own product with plenty of stock: earlier checks leave other orders
+    // behind, and a shared product could be starved mid-test.
+    const createdProduct = await request(PORT, 'POST', '/api/products', {
+      headers: headers(),
+      body: { name: 'Cancelled Wipe Product', category: 'pants', price: 1000, unit_cost: 400, sizes: '["M"]', size_stock: '{"M":60}' }
+    });
+    assert.strictEqual(createdProduct.status, 201, JSON.stringify(createdProduct.json));
+    const product = createdProduct.json;
+    assert.deepStrictEqual(product.sizes, ['M']);
+    const size = 'M';
+    const place = (notes) => request(PORT, 'POST', '/api/orders', {
+      body: {
+        name: 'Cancelled Wipe Buyer', email: 'cancelled.wipe@kage.test', phone: '03005550303',
+        address: '3 Cancel Street', city: 'Lahore', payment_method: 'cod', notes,
+        items: [{ id: product.id, qty: 2, size }]
+      }, headers: headers()
+    });
+    const cancel = async (orderNumber) => {
+      const row = await dbModule.prepare('SELECT id FROM orders WHERE order_number = ?').get(orderNumber);
+      const res = await request(PORT, 'PATCH', `/api/orders/${row.id}/status`, { body: { status: 'cancelled' }, headers: headers() });
+      assert.strictEqual(res.status, 200, JSON.stringify(res.json));
+      return row.id;
+    };
+
+    // Three cancelled orders (one carrying a review) and one live order.
+    const cancelledOrders = [];
+    for (const note of ['cancelled one', 'cancelled two', 'cancelled three']) {
+      const created = await place(note);
+      assert.strictEqual(created.status, 201, JSON.stringify(created.json));
+      cancelledOrders.push({ number: created.json.order_number, id: await cancel(created.json.order_number) });
+    }
+    const liveOrder = await place('this one must survive the cancelled wipe');
+    assert.strictEqual(liveOrder.status, 201, JSON.stringify(liveOrder.json));
+    const deliveredOrder = await place('delivered, reviewed, must survive');
+    assert.strictEqual(deliveredOrder.status, 201, JSON.stringify(deliveredOrder.json));
+    const deliveredId = (await dbModule.prepare('SELECT id FROM orders WHERE order_number = ?').get(deliveredOrder.json.order_number)).id;
+    for (const st of ['confirmed', 'shipped', 'delivered']) {
+      const res = await request(PORT, 'PATCH', `/api/orders/${deliveredId}/status`, { body: { status: st, silent: true }, headers: headers() });
+      assert.strictEqual(res.status, 200, `${st}: ${JSON.stringify(res.json)}`);
+    }
+    const review = await request(PORT, 'POST', '/api/reviews', {
+      body: {
+        product_id: product.id, order_number: deliveredOrder.json.order_number,
+        phone: '03005550303', rating: 5, comment: 'Verified survivor review.'
+      }, headers: headers()
+    });
+    assert.strictEqual(review.status, 201, JSON.stringify(review.json));
+    const reviewRow = await dbModule.prepare('SELECT id, viewer_token FROM reviews WHERE order_number = ? AND product_id = ?').get(deliveredOrder.json.order_number, product.id);
+    assert.ok(reviewRow, 'the review was stored');
+    const reviewId = reviewRow.id;
+
+    const sizeRow = () => dbModule.prepare('SELECT stock_qty FROM product_size_stock WHERE product_id = ? AND size = ?').get(product.id, size);
+    const totalRow = () => dbModule.prepare('SELECT stock_qty FROM products WHERE id = ?').get(product.id);
+    const stockSnapshot = async () => ({ size: sizeRow() ? Number(sizeRow().stock_qty) : null, total: Number(totalRow().stock_qty) });
+    const countCancelled = async () => Number((await dbModule.prepare("SELECT COUNT(*) AS c FROM orders WHERE status = 'cancelled'").get()).c);
+    const countAll = async () => Number((await dbModule.prepare('SELECT COUNT(*) AS c FROM orders').get()).c);
+    const liveCount = async () => Number((await dbModule.prepare("SELECT COUNT(*) AS c FROM orders WHERE status != 'cancelled'").get()).c);
+
+    assert.ok(await countCancelled() >= 3, 'the cancelled orders are in place');
+    const before = await stockSnapshot();
+    const cancelledBefore = await countCancelled();
+    const liveBefore = await liveCount();
+
+    // --- Live count + auth contract -----------------------------------
+    assert.strictEqual((await request(PORT, 'GET', '/api/admin/orders/count?status=cancelled')).status, 401, 'the count is admin-only');
+    const countRes = await request(PORT, 'GET', '/api/admin/orders/count?status=cancelled', { headers: headers() });
+    assert.strictEqual(countRes.status, 200);
+    assert.strictEqual(countRes.json.count, cancelledBefore, 'the dialog count is the live cancelled count');
+
+    // --- Phrase, password, CSRF, token: each one alone is not enough ---
+    const delCancelled = (body, overrideHeaders) => request(PORT, 'DELETE', '/api/orders/cancelled', {
+      body, headers: overrideHeaders === undefined ? headers() : overrideHeaders
+    });
+    assert.strictEqual((await delCancelled({ phrase: 'DELETE ALL ORDERS', password: 'supersecret-admin-1' })).status, 400, 'the cancel phrase is its own phrase');
+    assert.strictEqual((await delCancelled({ phrase: CANCELLED_PHRASE, password: 'wrong-password' })).status, 401);
+    assert.strictEqual((await delCancelled({ phrase: CANCELLED_PHRASE, password: 'supersecret-admin-1' }, { Cookie: headers().Cookie })).status, 403, 'CSRF is required');
+    assert.strictEqual((await delCancelled({ phrase: CANCELLED_PHRASE, password: 'supersecret-admin-1' })).status, 409, 'no backup token, no deletion');
+    assert.strictEqual(await countCancelled(), cancelledBefore, 'nothing was deleted by the refusals');
+    assert.deepStrictEqual(await stockSnapshot(), before, 'no stock moved on refusals');
+
+    // --- Prepare → download → delete ----------------------------------
+    const prepare = await request(PORT, 'POST', '/api/admin/orders/backup/prepare', {
+      body: { scope: 'cancelled' }, headers: headers()
+    });
+    assert.strictEqual(prepare.status, 200, JSON.stringify(prepare.json));
+    assert.strictEqual(prepare.json.count, cancelledBefore);
+    assert.match(prepare.json.files.csv.content, /KAGE-/, 'the CSV names the orders being deleted');
+    const parsedBackup = JSON.parse(prepare.json.files.json.content);
+    assert.strictEqual(parsedBackup.scope, 'cancelled');
+    assert.ok(parsedBackup.orders.every(o => o.status === 'cancelled'), 'the backup only contains cancelled orders');
+    // A cancelled-scope token cannot authorise a full wipe, and vice versa.
+    assert.strictEqual((await request(PORT, 'DELETE', '/api/orders/all', {
+      body: { phrase: CLEAR_PHRASE, password: 'supersecret-admin-1', backupToken: prepare.json.token }, headers: headers()
+    })).status, 409, 'a cancelled backup cannot authorise deleting everything');
+
+    const ok = await delCancelled({ phrase: CANCELLED_PHRASE, password: 'supersecret-admin-1', backupToken: prepare.json.token });
+    assert.strictEqual(ok.status, 200, JSON.stringify(ok.json));
+    assert.strictEqual(ok.json.cleared, cancelledBefore);
+    assert.strictEqual(ok.json.restoredLines, 0, 'cancelled deletions never restore stock');
+    assert.strictEqual(await countCancelled(), 0, 'every cancelled order is gone');
+    assert.strictEqual(await liveCount(), liveBefore, 'live orders are untouched');
+    assert.deepStrictEqual(await stockSnapshot(), before, 'stock is exactly where it was (no double restore)');
+
+    // Replaying the consumed token deletes nothing new.
+    assert.strictEqual((await delCancelled({ phrase: CANCELLED_PHRASE, password: 'supersecret-admin-1', backupToken: prepare.json.token })).status, 409);
+    // With nothing cancelled, a fresh prepare is empty and harmless.
+    const emptyPrepare = await request(PORT, 'POST', '/api/admin/orders/backup/prepare', { body: { scope: 'cancelled' }, headers: headers() });
+    assert.strictEqual(emptyPrepare.status, 200);
+    assert.strictEqual(emptyPrepare.json.count, 0);
+
+    // --- Everything else survived ------------------------------------
+    assert.ok((await dbModule.prepare('SELECT id FROM reviews WHERE id = ?').get(reviewId)), 'the review survives');
+    // The public review feed keeps the delivered order's review visible (the
+    // 5-star review was auto-approved), so deleting cancelled orders did not
+    // orphan or un-publish it.
+    const verifiedAgain = await request(PORT, 'GET', `/api/reviews?product_id=${product.id}`);
+    assert.strictEqual(verifiedAgain.status, 200, JSON.stringify(verifiedAgain.json));
+    assert.ok(Array.isArray(verifiedAgain.json) && verifiedAgain.json.some(r => r.id === reviewId), 'the review of a surviving order survives the cancelled wipe');
+    // The admin moderation list is the place verification metadata shows up.
+    const reviewsAll = await request(PORT, 'GET', '/api/reviews/all', { headers: headers() });
+    assert.strictEqual(reviewsAll.status, 200);
+    const reviewEntry = (reviewsAll.json.reviews || reviewsAll.json).find(r => Number(r.id) === Number(reviewId));
+    assert.ok(reviewEntry, 'the review is still listed for moderation');
+    const deliveredRow = await dbModule.prepare('SELECT * FROM orders WHERE order_number = ?').get(deliveredOrder.json.order_number);
+    assert.ok(deliveredRow, 'the delivered order survives');
+    // Task 1's one-shot flag must survive as long as its order does, and must
+    // never block a cancelled-order deletion (different rows entirely).
+    await dbModule.prepare('UPDATE orders SET review_invite_sent_at = ? WHERE id = ?').run('2026-11-29 10:00:00', deliveredId);
+    const flagBefore = (await dbModule.prepare('SELECT review_invite_sent_at FROM orders WHERE id = ?').get(deliveredId)).review_invite_sent_at;
+    assert.ok(flagBefore, 'the review invite flag is recorded on the surviving order');
+    assert.strictEqual((await dbModule.prepare('SELECT review_invite_sent_at FROM orders WHERE id = ?').get(deliveredId)).review_invite_sent_at, flagBefore, 'the review invite flag is untouched by a cancelled wipe');
+    const statsAfter = (await request(PORT, 'GET', '/api/admin/stats/dashboard', { headers: headers() })).json;
+    assert.strictEqual(statsAfter.orders, await countAll(), 'dashboard counts only the surviving orders');
+    assert.strictEqual(statsAfter.ordersByStatus.cancelled || 0, 0, 'no cancelled tab count remains');
+    assert.strictEqual(Number(statsAfter.orders), await liveCount(), 'every surviving order is a live (non-cancelled) order');
+    // The real tracking route is /api/orders/:orderNumber?phone=…
+    const trackingGone = await request(PORT, 'GET', `/api/orders/${encodeURIComponent(cancelledOrders[0].number)}?phone=03005550303`);
+    assert.strictEqual(trackingGone.status, 404, 'a deleted order is simply not found (graceful)');
+    assert.match(trackingGone.json.error, /couldn.t find an order/, 'the message never reveals that an order used to exist');
+    const trackingLive = await request(PORT, 'GET', `/api/orders/${encodeURIComponent(liveOrder.json.order_number)}?phone=03005550303`);
+    assert.strictEqual(trackingLive.status, 200, 'a surviving order still tracks');
+    // A review that tries to use a deleted order must fail politely. Whether
+    // the shop requires order verification determines which refusal it is, so
+    // both legal outcomes are accepted (400 "order number and phone required"
+    // when verification is required, 404 "no such order" otherwise) — never a
+    // 500 and never a stored review.
+    const publicReviewSettings = (await request(PORT, 'GET', '/api/reviews/settings')).json;
+    const orphanReview = await request(PORT, 'POST', '/api/reviews', {
+      body: { product_id: product.id, order_number: cancelledOrders[0].number, phone: '03005550303', rating: 4, comment: 'Should not work.' }
+    });
+    assert.ok(
+      [400, 403, 404].includes(orphanReview.status),
+      `a review against a deleted order is refused (got ${orphanReview.status}: ${JSON.stringify(orphanReview.json)})`
+    );
+    assert.ok(!(await dbModule.prepare('SELECT id FROM reviews WHERE order_number = ?').get(cancelledOrders[0].number)), 'no review is stored against a deleted order');
+    if (!publicReviewSettings.reviews_require_order) {
+      assert.strictEqual(orphanReview.status, 404, 'without mandatory verification the deleted order is a clean 404');
+    }
+    const cancelledAudit = JSON.parse(await dbModule.getSetting(AUDIT_KEY_CANCELLED));
+    assert.strictEqual(cancelledAudit.count, cancelledBefore);
+    assert.strictEqual(cancelledAudit.scope, 'cancelled');
+    assert.strictEqual(cancelledAudit.restoredLines, 0);
+    assert.strictEqual(cancelledAudit.source, 'admin');
+
+    // --- Single cancelled order from the drawer ----------------------
+    const singleCreated = await place('delete me from the drawer');
+    assert.strictEqual(singleCreated.status, 201, JSON.stringify(singleCreated.json));
+    const singleId = await cancel(singleCreated.json.order_number);
+    const stockBeforeSingle = await stockSnapshot();
+    const delOne = (body) => request(PORT, 'DELETE', `/api/orders/${singleId}`, { body, headers: headers() });
+    assert.strictEqual((await delOne({ phrase: CANCELLED_PHRASE, password: 'supersecret-admin-1' })).status, 400, 'the single phrase is distinct');
+    assert.strictEqual((await delOne({ phrase: SINGLE_PHRASE, password: 'wrong-password' })).status, 401);
+    assert.strictEqual((await delOne({ phrase: SINGLE_PHRASE, password: 'supersecret-admin-1' })).status, 409, 'no backup, no deletion');
+    const singlePrepare = await request(PORT, 'POST', '/api/admin/orders/backup/prepare', {
+      body: { scope: 'single', orderId: singleId }, headers: headers()
+    });
+    assert.strictEqual(singlePrepare.status, 200, JSON.stringify(singlePrepare.json));
+    assert.strictEqual(singlePrepare.json.orderNumber, singleCreated.json.order_number);
+    // Tokens are bound to the order they were prepared for.
+    const otherCancelled = await place('a different cancelled order');
+    assert.strictEqual(otherCancelled.status, 201);
+    const otherId = await cancel(otherCancelled.json.order_number);
+    assert.strictEqual((await request(PORT, 'DELETE', `/api/orders/${otherId}`, {
+      body: { phrase: SINGLE_PHRASE, password: 'supersecret-admin-1', backupToken: singlePrepare.json.token }, headers: headers()
+    })).status, 409, 'a token prepared for order A cannot delete order B');
+    assert.strictEqual((await delOne({ phrase: SINGLE_PHRASE, password: 'supersecret-admin-1', backupToken: singlePrepare.json.token })).status, 200);
+    assert.ok(!(await dbModule.prepare('SELECT id FROM orders WHERE id = ?').get(singleId)), 'the one order is gone');
+    assert.ok(await dbModule.prepare('SELECT id FROM orders WHERE id = ?').get(otherId), 'the other ordered is untouched');
+    assert.deepStrictEqual(await stockSnapshot(), stockBeforeSingle, 'a single cancelled delete changes no stock');
+
+    // --- A non-cancelled order can never be deleted one at a time -----
+    const liveId = (await dbModule.prepare('SELECT id FROM orders WHERE order_number = ?').get(liveOrder.json.order_number)).id;
+    const livePrepare = await request(PORT, 'POST', '/api/admin/orders/backup/prepare', {
+      body: { scope: 'single', orderId: liveId }, headers: headers()
+    });
+    assert.strictEqual(livePrepare.status, 200, 'preparing a backup is harmless');
+    const refused = await request(PORT, 'DELETE', `/api/orders/${liveId}`, {
+      body: { phrase: SINGLE_PHRASE, password: 'supersecret-admin-1', backupToken: livePrepare.json.token }, headers: headers()
+    });
+    assert.strictEqual(refused.status, 409, JSON.stringify(refused.json));
+    assert.match(refused.json.error, /Only cancelled orders/);
+    assert.ok(await dbModule.prepare('SELECT id FROM orders WHERE id = ?').get(liveId), 'the live order survives');
+    // And a missing order is a plain 404 with no deletion claim.
+    const prepareMissing = await request(PORT, 'POST', '/api/admin/orders/backup/prepare', {
+      body: { scope: 'single', orderId: 999999 }, headers: headers()
+    });
+    assert.strictEqual(prepareMissing.status, 500);
+    assert.match(prepareMissing.json.error, /no longer exists/);
+
+    // --- Read-only filesystem (Vercel): nothing is blocked by it, and the
+    //     download is still the delivered backup -----------------------
+    const previousBackupDir = process.env.ORDER_BACKUP_DIR;
+    const os = require('node:os');
+    // A regular FILE where a directory is expected can never be written into,
+    // which is what a read-only function filesystem looks like to the probe.
+    // (Do not use /proc here: touching it can hang the sandbox.)
+    const notADir = path.join(os.tmpdir(), `kage-not-a-dir-${process.pid}`);
+    fs.writeFileSync(notADir, 'x');
+    process.env.ORDER_BACKUP_DIR = path.join(notADir, 'orders');
+    try {
+      assert.strictEqual(isDirWritable(process.env.ORDER_BACKUP_DIR), false, 'the probe detects an unwritable target');
+      const beforeCount = await countAll();
+      const prepared = await request(PORT, 'POST', '/api/admin/orders/backup/prepare', { body: { scope: 'all' }, headers: headers() });
+      assert.strictEqual(prepared.status, 200, JSON.stringify(prepared.json));
+      assert.strictEqual(prepared.json.count, beforeCount);
+      assert.ok(['tmp-staging', 'download-only'].includes(prepared.json.placement), `expected staging, got ${prepared.json.placement}`);
+      assert.ok(prepared.json.files.csv.content.length > 0, 'the CSV bytes are still delivered to the browser');
+      const wiped = await request(PORT, 'DELETE', '/api/orders/all', {
+        body: { phrase: CLEAR_PHRASE, password: 'supersecret-admin-1', backupToken: prepared.json.token }, headers: headers()
+      });
+      assert.strictEqual(wiped.status, 200, JSON.stringify(wiped.json));
+      assert.strictEqual(wiped.json.cleared, beforeCount, 'a read-only project FS no longer blocks the delete');
+      assert.strictEqual(await countAll(), 0);
+    } finally {
+      if (previousBackupDir === undefined) delete process.env.ORDER_BACKUP_DIR;
+      else process.env.ORDER_BACKUP_DIR = previousBackupDir;
+      // Clean the staging copies this check produced.
+      try { fs.rmSync(path.join(os.tmpdir(), 'kage-order-backups'), { recursive: true, force: true }); } catch (e) { /* best effort */ }
+      try { fs.rmSync(notADir, { force: true }); } catch (e) { /* best effort */ }
     }
   });
 

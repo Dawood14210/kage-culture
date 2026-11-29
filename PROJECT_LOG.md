@@ -2225,3 +2225,82 @@ contracts:
    headless Chromium desktop (1440×900) + mobile (375×812) browser tests; full
    `npm test` suite passes cleanly.
 
+## 2026-11-29 — Review requests on delivery, and order deletion that survives a read-only filesystem
+
+Two owner requests, implemented and tested in order.
+
+### Task 1 — an invitation to review, sent once, when an order is delivered
+
+The delivered status email now ends with one friendly line and a **Review this
+product** button per item, linking to
+`<SITE_URL>/product/<id>?review=1&order=<ORDER_NUMBER>`. Nothing else about the
+email changed, and no other status email was touched. The invitation is built
+by a new planner (`utils/reviewInvites.js`) that returns nothing unless this is
+a genuine first transition into `delivered`, the send is not the silent Undo
+path, the new admin toggle is on, `SITE_URL` is set, the order has products and
+none of them has already been reviewed for this order. A successful send stamps
+`orders.review_invite_sent_at` (additive migration, all three backends), so
+leaving delivered and returning never asks twice; a failed send is logged and
+never fails the status change. The toggle lives in Settings, is on by default,
+and is admin-only (the public review-settings contract is unchanged).
+
+On the storefront, `?review=1` reveals and opens the review form and prefills
+the order number. The link's `order` value must match a strict pattern or it is
+ignored entirely — no sanitise-then-accept — and the phone number is always
+typed by the customer, so `POST /api/reviews` verification is exactly as strict
+as before. The URL is then rewritten to the canonical product URL, and
+`?review=1` pages are served `noindex` with `private, no-store`.
+
+### Task 2 — "Delete all orders" on Vercel, plus "Delete cancelled orders"
+
+The old wipe failed on Vercel before deleting anything, because it wrote its
+backup into the project directory and that filesystem is read-only. It failed
+safely, but it failed. The rewrite keeps the rule that makes it safe — **no
+deletion without a verified backup of that exact set** — and puts the durable
+copy where a serverless host can still honour it: in the admin's browser.
+
+**Step 1, prepare.** The server hashes the exact set of orders (id, number,
+status, total, created_at, raw items), mints a 32-byte token, stores its hash
+with the set hash and a 30-minute TTL in `app_settings`, and returns the CSV
+and JSON. Files are written to disk **only after a real write probe**; when the
+directory is not writable, `os.tmpdir()` is used as short-lived staging and
+never claimed as the backup. **Step 2, delete.** The token is checked, the
+scope and order id are checked, and the live rows are re-hashed. If anything
+changed — a new order, an edit, a deletion — the answer is 409 with "nothing
+was deleted" and a prompt for a fresh backup. A spent token cannot be replayed.
+CSRF, admin session, the dedicated rate limiter, the current password and the
+typed phrase are all still required on every delete.
+
+The new **Delete cancelled orders** action has its own modal, its own phrase,
+a live count and a disabled state at zero. It deletes only rows whose status is
+`cancelled`, one id at a time, and restores **no** stock — cancelling already
+returned those units, so a second restore would silently inflate inventory. A
+single cancelled order can also be deleted from the drawer under the same
+rules; live orders are refused by name. Clear-all still restores stock once for
+active orders and skips cancelled ones. Both paths write an audit record with
+counts, actor, source and the verified backup paths.
+
+Reviews, product aggregates, customers, newsletter subscribers, review
+verification and Task 1's invite flag all survive; a deleted order simply stops
+tracking (the ordinary "no such order" 404) and cannot be used to verify a new
+review. The admin messages state counts ("Deleted 2 orders. Returned 2 units to
+stock across 1 active order.") and every list, tab count, dashboard KPI and P&L
+view refreshes without a reload. Both dialogs trap focus, return it to the
+button that opened them, and close on Escape. The local CLI
+(`npm run clear-orders`) keeps working through the same prepare-and-verify
+path and prints where the backup files went.
+
+### Verification
+
+- `npm test` green after each task: **186/186 E2E**, **89 frontend
+  scenarios**, and the rate-limit, storefront-regression, upgrade-migration,
+  mail-config, a11y and product-options suites all passing.
+- New E2E coverage for both tasks, including a read-only backup directory
+  falling back to staging while the delete still succeeds, and a full set of
+  refusals (missing/superseded/wrong-scope token, wrong password, missing CSRF,
+  missing session, wrong phrase, non-cancelled order).
+- Smoke test on `PORT=3999` with real Chromium at 390×844: the review deep link
+  prefills the order number and the page has no horizontal scroll; `/admin` has
+  no horizontal scroll either; a live admin session ran prepare → download →
+  delete-cancelled end to end with stock unchanged and the count back to zero.
+

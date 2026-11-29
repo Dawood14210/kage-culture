@@ -3,7 +3,6 @@
 // ================================================================
 const express = require('express');
 const crypto = require('crypto');
-const path = require('node:path');
 const { waitUntil } = require('@vercel/functions');
 const config = require('../config');
 const { requireCsrf } = require('../middleware/csrf');
@@ -16,7 +15,19 @@ const productOptions = require('../utils/productOptions');
 const productShape = require('../utils/productShape');
 const { adjustLineStock, findStockShortages, shortageMessage } = require('../utils/orderStock');
 const { ordersToCsv } = require('../utils/ordersCsv');
-const { clearAllOrders, CLEAR_PHRASE } = require('../utils/clearOrders');
+const {
+  prepareOrderBackup,
+  clearAllOrders,
+  clearCancelledOrders,
+  clearSingleCancelledOrder,
+  cancelledOrderCount,
+  backupFailureMessage,
+  CLEAR_PHRASE,
+  CANCELLED_PHRASE,
+  SINGLE_PHRASE
+} = require('../utils/clearOrders');
+const { planReviewInvite, markReviewInviteSent } = require('../utils/reviewInvites');
+const { isReviewInviteEnabled } = require('../utils/reviewSettings');
 const { hasControlChars, isValidEmail, isValidPkMobile } = require('../utils/helpers');
 
 // Response-first email delivery. On Vercel a promise created after res.json()
@@ -465,15 +476,23 @@ module.exports = function createOrderRoutes(db) {
     } catch (err) { console.error('orders CSV export failed:', err.message); res.status(500).json({ error: 'Something went wrong. Please try again.' }); }
   });
 
-  // Settings → Danger zone reads the live count before showing the modal, and
-  // can download the very CSV that the automatic backup will also contain.
+  // ----------------------------------------------------------------
+  // Live counts for the confirmation dialogs ("This will delete N…")
+  // ----------------------------------------------------------------
+  // `?status=cancelled` answers the delete-cancelled dialog; without it the
+  // endpoint keeps its original {count} contract for the delete-all dialog.
   router.get('/api/admin/orders/count', requireAuth, async (req, res) => {
     try {
+      const status = String(req.query.status || '').trim().toLowerCase();
+      if (status === 'cancelled') {
+        return res.json({ count: await cancelledOrderCount(db) });
+      }
       const row = await db.prepare('SELECT COUNT(*) AS c FROM orders').get();
       res.json({ count: Number(row && row.c) || 0 });
     } catch (err) { console.error('orders count failed:', err.message); res.status(500).json({ error: 'Something went wrong.' }); }
   });
 
+  // Plain download of every order (no side effects, no token).
   router.get('/api/admin/orders/backup', requireAuth, async (req, res) => {
     try {
       const orders = await db.prepare('SELECT * FROM orders ORDER BY created_at DESC, id DESC').all();
@@ -483,33 +502,205 @@ module.exports = function createOrderRoutes(db) {
     } catch (err) { console.error('orders backup download failed:', err.message); res.status(500).json({ error: 'Something went wrong.' }); }
   });
 
-  // Destructive, deliberate and NEVER automatic: rate-limited admin + CSRF +
-  // current password + exact phrase. The shared tool backs up before writing.
+  // ----------------------------------------------------------------
+  // Destructive order deletion — step 1: PREPARE THE BACKUP
+  // ----------------------------------------------------------------
+  // Nothing is deleted here. The server hashes the exact set of orders it is
+  // about to allow a deletion of, stores a short-lived token for that hash, and
+  // streams the CSV + JSON back to the admin's browser. That download is the
+  // durable copy on a serverless host (the project filesystem is read-only and
+  // /tmp does not survive the instance). Only a request carrying this token —
+  // with the set unchanged — may delete.
+  //
+  // CSRF-exempt deliberately: this is a read + a local download, and it must be
+  // reachable by a plain browser navigation (a <a download>), which cannot
+  // send a CSRF header. It changes no data and is admin-gated.
+  router.get('/api/admin/orders/backup/prepare', clearOrdersLimiter, requireAuth, async (req, res) => {
+    try {
+      const scope = ['all', 'cancelled', 'single'].includes(String(req.query.scope)) ? String(req.query.scope) : 'all';
+      const orderId = req.query.orderId != null ? Number(req.query.orderId) : null;
+      const prepared = await prepareOrderBackup(db, {
+        scope, orderId, source: 'admin', actor: req.adminId, label: req.query.label
+      });
+      // A JSON preview for fetch-based callers.
+      if (String(req.query.format || '') === 'json') {
+        return res.json({
+          token: prepared.token,
+          count: prepared.count,
+          scope: prepared.scope,
+          orderId: prepared.orderId,
+          orderNumber: prepared.orderNumber,
+          expiresAt: prepared.expiresAt,
+          placement: prepared.placement,
+          csv: prepared.csv,
+          json: JSON.stringify(prepared.payload, null, 2)
+        });
+      }
+      const stamp = new Date().toISOString().slice(0, 10);
+      const name = `kage-orders-backup-${scope === 'single' ? safeFilePart(prepared.orderNumber) : scope}-${stamp}.csv`;
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${name}"`);
+      res.setHeader('X-Kage-Backup-Token', prepared.token);
+      res.setHeader('X-Kage-Backup-Count', String(prepared.count));
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(prepared.csv);
+    } catch (err) {
+      console.error('[order_backup_failed]', err.message);
+      if (err.code === 'BACKUP_FAILED') return res.status(500).json({ error: err.message });
+      res.status(500).json({ error: 'The backup could not be prepared, so nothing was deleted.' });
+    }
+  });
+
+  // JSON form of the same preparation, for the admin panel's fetch flow.
+  router.post('/api/admin/orders/backup/prepare', clearOrdersLimiter, requireCsrf, requireAuth, async (req, res) => {
+    try {
+      const body = req.body || {};
+      const scope = ['all', 'cancelled', 'single'].includes(String(body.scope)) ? String(body.scope) : 'all';
+      const orderId = body.orderId != null ? Number(body.orderId) : null;
+      const prepared = await prepareOrderBackup(db, { scope, orderId, source: 'admin', actor: req.adminId, label: body.label });
+      res.json({
+        token: prepared.token,
+        count: prepared.count,
+        scope: prepared.scope,
+        orderId: prepared.orderId,
+        orderNumber: prepared.orderNumber,
+        expiresAt: prepared.expiresAt,
+        placement: prepared.placement,
+        // The browser saves these two files. The server keeps no long-lived
+        // copy on a serverless host, which is why the download is mandatory.
+        files: {
+          csv: { name: `kage-orders-backup-${scope}-${new Date().toISOString().slice(0, 10)}.csv`, content: prepared.csv },
+          json: { name: `kage-orders-backup-${scope}-${new Date().toISOString().slice(0, 10)}.json`, content: JSON.stringify(prepared.payload, null, 2) }
+        }
+      });
+    } catch (err) {
+      console.error('[order_backup_failed]', err.message);
+      if (err.code === 'BACKUP_FAILED') return res.status(500).json({ error: err.message });
+      res.status(500).json({ error: 'The backup could not be prepared, so nothing was deleted.' });
+    }
+  });
+
+  function safeFilePart(value) {
+    const clean = String(value == null ? '' : value).replace(/[^A-Za-z0-9._-]/g, '').slice(0, 40);
+    return clean || 'order';
+  }
+
+  // The current admin password is required on every destructive call (same
+  // rule as before), on top of the session.
+  async function adminPasswordMatches(adminId, password) {
+    const admin = await db.prepare('SELECT password_hash FROM admin WHERE id = ?').get(adminId);
+    if (!admin) return false;
+    try { return await bcrypt.compare(String(password == null ? '' : password), admin.password_hash); }
+    catch (_) { return false; }
+  }
+
+  // Shared error mapping for the delete endpoints: every failure means NO
+  // order was deleted, and the message says so in plain language.
+  function deletionErrorResponse(res, err, scopeLabel) {
+    console.error('[orders_delete_failed]', scopeLabel, err && err.message ? err.message : err);
+    if (err && err.code === 'BACKUP_FAILED') return res.status(409).json({ error: err.message, deleted: 0 });
+    if (err && err.code === 'ORDER_NOT_FOUND') return res.status(404).json({ error: err.message, deleted: 0 });
+    if (err && err.code === 'NOT_CANCELLED') return res.status(409).json({ error: err.message, deleted: 0 });
+    if (err && err.code === 'INVALID_ORDER') return res.status(400).json({ error: err.message, deleted: 0 });
+    if (err && err.code === 'INVALID_PHRASE') return res.status(400).json({ error: err.message, deleted: 0 });
+    return res.status(500).json({ error: `Could not delete ${scopeLabel}. Nothing was deleted.`, deleted: 0 });
+  }
+
+  // ----------------------------------------------------------------
+  // Step 2 — DELETE ALL ORDERS (token-gated)
+  // ----------------------------------------------------------------
   router.delete('/api/orders/all', clearOrdersLimiter, requireCsrf, requireAuth, async (req, res) => {
     try {
-      if (String((req.body || {}).phrase || (req.body || {}).confirm) !== CLEAR_PHRASE) {
-        return res.status(400).json({ error: `Type ${CLEAR_PHRASE} exactly to clear all orders.` });
+      const body = req.body || {};
+      if (String(body.phrase || body.confirm || '') !== CLEAR_PHRASE) {
+        return res.status(400).json({ error: `Type ${CLEAR_PHRASE} exactly to clear all orders.`, deleted: 0 });
       }
-      const admin = await db.prepare('SELECT password_hash FROM admin WHERE id = ?').get(req.adminId);
-      const match = admin ? await bcrypt.compare(String((req.body || {}).password || ''), admin.password_hash) : false;
-      if (!match) return res.status(401).json({ error: 'Current password is incorrect.' });
-      const result = await clearAllOrders(db, {
-        phrase: CLEAR_PHRASE,
-        source: 'admin',
-        actor: req.adminId
-      });
+      if (!(await adminPasswordMatches(req.adminId, body.password))) {
+        return res.status(401).json({ error: 'Current password is incorrect.', deleted: 0 });
+      }
+      const result = await clearAllOrders(db, { phrase: CLEAR_PHRASE, token: body.backupToken, source: 'admin', actor: req.adminId });
       res.json({
         cleared: result.count,
         restoredOrders: result.restoredOrders,
         restoredLines: result.restoredLines,
-        backups: Object.fromEntries(Object.entries(result.backups).map(([k, v]) => [k, path.basename(v)]))
+        backups: result.backups || null
+      });
+    } catch (err) { deletionErrorResponse(res, err, 'orders'); }
+  });
+
+  // ----------------------------------------------------------------
+  // DELETE CANCELLED ORDERS (token-gated, never restores stock)
+  // ----------------------------------------------------------------
+  router.delete('/api/orders/cancelled', clearOrdersLimiter, requireCsrf, requireAuth, async (req, res) => {
+    try {
+      const body = req.body || {};
+      if (String(body.phrase || body.confirm || '') !== CANCELLED_PHRASE) {
+        return res.status(400).json({ error: `Type ${CANCELLED_PHRASE} exactly to delete cancelled orders.`, deleted: 0 });
+      }
+      if (!(await adminPasswordMatches(req.adminId, body.password))) {
+        return res.status(401).json({ error: 'Current password is incorrect.', deleted: 0 });
+      }
+      const result = await clearCancelledOrders(db, { phrase: CANCELLED_PHRASE, token: body.backupToken, source: 'admin', actor: req.adminId });
+      res.json({ cleared: result.count, restoredOrders: 0, restoredLines: 0, backups: result.backups || null });
+    } catch (err) { deletionErrorResponse(res, err, 'cancelled orders'); }
+  });
+
+  // ----------------------------------------------------------------
+  // DELETE ONE CANCELLED ORDER (order drawer; same rules)
+  // ----------------------------------------------------------------
+  router.delete('/api/orders/:id', clearOrdersLimiter, requireCsrf, requireAuth, async (req, res) => {
+    try {
+      const id = parseInt(req.params.id, 10);
+      if (isNaN(id)) return res.status(400).json({ error: 'Invalid order ID.', deleted: 0 });
+      const body = req.body || {};
+      if (String(body.phrase || body.confirm || '') !== SINGLE_PHRASE) {
+        return res.status(400).json({ error: `Type ${SINGLE_PHRASE} exactly to delete this order.`, deleted: 0 });
+      }
+      if (!(await adminPasswordMatches(req.adminId, body.password))) {
+        return res.status(401).json({ error: 'Current password is incorrect.', deleted: 0 });
+      }
+      const result = await clearSingleCancelledOrder(db, { phrase: SINGLE_PHRASE, token: body.backupToken, orderId: id, source: 'admin', actor: req.adminId });
+      res.json({ cleared: result.count, orderNumber: result.orderNumber, restoredOrders: 0, restoredLines: 0, backups: result.backups || null });
+    } catch (err) { deletionErrorResponse(res, err, 'this order'); }
+  });
+
+  // Status mail + the one-shot delivered review invitation (Task 1).
+  //
+  // Runs INSIDE the post-response email job, so the PATCH latency contract is
+  // unchanged: the DB write already answered. Any failure here is logged and
+  // swallowed — a mail problem (or a settings read) can never turn a
+  // successful status change into an error, and the invitation flag is written
+  // only after the provider accepted the send so a retry is possible.
+  async function sendStatusUpdateWithReviewInvite(before, updated, oldStatus) {
+    let invite = null;
+    try {
+      invite = await planReviewInvite(db, before, updated.status, {
+        oldStatus,
+        inviteEnabled: await isReviewInviteEnabled(db)
       });
     } catch (err) {
-      console.error('[orders_cleared_failed]', err.message);
-      if (err.code === 'BACKUP_FAILED') return res.status(500).json({ error: 'Backup could not be written. No orders were deleted.' });
-      res.status(500).json({ error: 'Could not clear orders. No orders were deleted.' });
+      console.warn('[review_invite_failed] planning for order', updated.order_number, ':', err && err.message ? err.message : err);
+      invite = null;
     }
-  });
+    let sent;
+    try {
+      sent = await sendStatusUpdate(updated, oldStatus, invite ? { reviewInvite: invite } : {});
+    } catch (err) {
+      console.warn('[review_invite_failed] status email for order', updated.order_number, ':', err && err.message ? err.message : err);
+      return false;
+    }
+    if (invite && sent !== false) {
+      try {
+        await markReviewInviteSent(db, updated.id);
+        console.info('[review_invite_sent] order', updated.order_number, '—', invite.products.length, 'product(s)');
+      } catch (err) {
+        // The email went out but the flag could not be written; a later
+        // re-delivery could invite twice, so make it visible in the log.
+        console.warn('[review_invite_flag_failed] order', updated.order_number, ':', err && err.message ? err.message : err);
+      }
+    }
+    return sent;
+  }
 
   // PATCH update order status (admin only)
   router.patch('/api/orders/:id/status', requireCsrf, requireAuth, async (req, res) => {
@@ -554,7 +745,7 @@ module.exports = function createOrderRoutes(db) {
         console.info('[email_skipped] status update for order', order.order_number, '(silent undo)');
         return;
       }
-      await afterResponse(res, () => sendStatusUpdate(updated, oldStatus), `status update for order ${order.order_number}`);
+      await afterResponse(res, () => sendStatusUpdateWithReviewInvite(order, updated, oldStatus), `status update for order ${order.order_number}`);
     } catch (err) { console.error('order status update failed:', err.message); res.status(500).json({ error: 'Something went wrong. Please try again.' }); }
   });
 

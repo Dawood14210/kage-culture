@@ -112,12 +112,31 @@ module.exports = {
   // Order statuses
   ORDER_STATUSES: ['pending', 'awaiting_verification', 'confirmed', 'shipped', 'delivered', 'cancelled'],
 
+  // Destructive order deletion (Task 2, 2026-11-29).
+  // A backup must exist before a single row is removed. On a serverless host
+  // the project directory is read-only, so the durable copy is the file the
+  // admin's browser downloads; the server records a short-lived token that
+  // proves a backup of THIS exact set of orders was generated.
+  ORDER_BACKUP_TOKEN_TTL_MS: 30 * 60 * 1000, // 30 minutes to finish the confirm step
+  ORDER_DELETE_PHRASES: {
+    all: 'DELETE ALL ORDERS',
+    cancelled: 'DELETE CANCELLED ORDERS',
+    single: 'DELETE CANCELLED ORDER'
+  },
   // Admin order list pagination (CSV export is deliberately unpaginated).
   ORDER_LIST_DEFAULT_LIMIT: 50,
   ORDER_LIST_MAX_LIMIT: 200,
 
   // Review moderation
   REVIEW_AUTO_APPROVE_ABOVE: 3.5, // reviews rated above this publish without admin approval
+
+  // Delivered-order review invitation (Task 1, 2026-11-29). The email lists at
+  // most this many products, so a 20-piece order cannot turn the status email
+  // into a wall of buttons; a line underneath covers the rest.
+  REVIEW_INVITE_MAX_PRODUCTS: 6,
+  // The storefront deep link the email buttons point at. Both parameters are
+  // validated against these exact names on the client.
+  REVIEW_LINK_PARAMS: { review: 'review', order: 'order' },
 
   // Payment methods
   PAYMENT_METHODS: ['cod', 'jazzcash', 'bank'],

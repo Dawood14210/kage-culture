@@ -333,7 +333,76 @@ async function sendOrderConfirmation(order) {
   return await sendEmail(order.email, `Order ${stripHeaderChars(order.order_number)} — KAGE Culture`, html);
 }
 
-async function sendStatusUpdate(order, oldStatus) {
+// Deep link back to a product page with the review form already open. Built
+// ONLY from the configured SITE_URL plus server-side values (product id and
+// order number), each URL-encoded; never the customer's phone or address.
+// Returns null when SITE_URL is unset — the caller then leaves the review
+// block out entirely, matching the rule that link emails need a real origin.
+function buildReviewLink(productId, orderNumber) {
+  const safeId = String(Number.parseInt(productId, 10) || '');
+  if (!safeId || !/^[1-9]\d{0,15}$/.test(safeId)) return null;
+  const order = String(orderNumber || '').trim();
+  if (!order) return null;
+  try {
+    return buildLink(`/product/${safeId}`, {
+      [config.REVIEW_LINK_PARAMS.review]: '1',
+      [config.REVIEW_LINK_PARAMS.order]: order
+    });
+  } catch (_) {
+    return null; // SITE_URL unset/invalid — no guessed origin, no review block
+  }
+}
+
+// The review-request block appended to the delivered status email: one short
+// friendly line and a button per product. Table-based, no web fonts, no
+// scripts — it renders in Gmail/Outlook and stacks cleanly on a phone. Every
+// product name is escaped; the hrefs come from buildReviewLink().
+function reviewInviteBlock(invite) {
+  if (!invite || !Array.isArray(invite.products) || !invite.products.length) return '';
+  const rows = invite.products.map((product) => {
+    const href = buildReviewLink(product.id, invite.orderNumber);
+    if (!href) return '';
+    const name = escapeHtml(product.name || `Product #${product.id}`);
+    const label = `Review ${product.name || `product #${product.id}`}`;
+    return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:14px 0 0;">
+      <tr>
+        <td style="font-family:${EMAIL_FONT};font-size:15px;line-height:1.5;color:${EMAIL_INK};padding:0 0 8px;font-weight:600;">${name}</td>
+      </tr>
+      <tr>
+        <td>
+          <table role="presentation" cellpadding="0" cellspacing="0" border="0">
+            <tr><td align="center" style="background:${EMAIL_ACCENT};border-radius:8px;">
+              <a href="${escapeHtml(href)}" aria-label="${escapeHtml(label)}" style="display:inline-block;padding:12px 22px;font-family:${EMAIL_FONT};font-size:14px;font-weight:700;letter-spacing:0.05em;text-transform:uppercase;color:#FFFFFF;text-decoration:none;">Review this product</a>
+            </td></tr>
+          </table>
+        </td>
+      </tr>
+      <tr>
+        <td style="font-family:${EMAIL_FONT};font-size:12px;line-height:1.5;color:${EMAIL_MUTED};padding:8px 0 0;word-break:break-all;">Button not working? Paste this link into your browser: ${emailLink(escapeHtml(href), escapeHtml(href))}</td>
+      </tr>
+    </table>`;
+  }).filter(Boolean).join('\n');
+  if (!rows) return '';
+  const more = Number(invite.remainingCount) > 0
+    ? emailFinePrint(`There ${Number(invite.remainingCount) === 1 ? 'is 1 more product' : `are ${Number(invite.remainingCount)} more products`} in this order — open any of them from your order history to review them too.`, { mt: 10 })
+    : '';
+  return [
+    `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:26px 0 0;background:${EMAIL_PANEL};border:1px solid ${EMAIL_BORDER};border-radius:10px;">
+      <tr><td style="padding:18px 20px;font-family:${EMAIL_FONT};">
+        <p style="margin:0;font-size:13px;line-height:1.4;font-weight:700;letter-spacing:0.1em;text-transform:uppercase;color:${EMAIL_MUTED};">Your review</p>
+        <p style="margin:8px 0 0;font-size:16px;line-height:1.6;color:${EMAIL_INK};">Loved it? Tell us what you think. It takes 30 seconds and helps other shoppers.</p>
+        ${rows}
+        ${more}
+      </td></tr>
+    </table>`,
+    emailFinePrint('Sign in with the order number and the phone number you ordered with — that is how we keep reviews verified. One review per product per order.')
+  ].join('\n');
+}
+
+// `options.reviewInvite` is the payload planned by utils/reviewInvites.js.
+// Without it (every non-delivered status, a repeat delivery, the toggle off,
+// or an unset SITE_URL) the email is exactly what it always was.
+async function sendStatusUpdate(order, oldStatus, options = {}) {
   const statusLabels = { pending: 'Pending', awaiting_verification: 'Awaiting Payment Verification', confirmed: 'Confirmed', shipped: 'Shipped', delivered: 'Delivered', cancelled: 'Cancelled' };
   const label = statusLabels[order.status] || order.status;
   // A deep link only when the public origin is configured — never a guess.
@@ -349,6 +418,9 @@ async function sendStatusUpdate(order, oldStatus) {
     delivered: 'Your order has been delivered. Thanks for shopping with KAGE Culture.',
     cancelled: 'Your order was cancelled. Reply to this email if that is unexpected.'
   }[order.status] || '';
+  // Only ever on the delivered status, and only when the route planned an
+  // invitation (first delivery, not yet invited, toggle on, products left).
+  const inviteBlockHtml = order.status === 'delivered' ? reviewInviteBlock(options.reviewInvite) : '';
   const body = [
     emailPara(`Hi ${escapeHtml(order.customer_name)},`, { mt: 0 }),
     emailPara(`There's an update on order <strong style="white-space:nowrap;">${escapeHtml(order.order_number)}</strong>.`),
@@ -359,6 +431,7 @@ async function sendStatusUpdate(order, oldStatus) {
     ),
     emailPara(`Order number: <strong style="white-space:nowrap;">${escapeHtml(order.order_number)}</strong>`),
     trackUrl ? emailButton(trackUrl, 'Track Order') : '',
+    inviteBlockHtml,
     emailFinePrint('You can follow this order any time from <strong>Track Order</strong> on the site — you will need the order number and the phone number you ordered with.')
   ].join('\n');
   const html = emailShell({
@@ -440,4 +513,4 @@ async function verifyEmailTransport() {
   }
 }
 
-module.exports = { sendEmail, whenEmailsSettle, sendOrderConfirmation, sendStatusUpdate, sendVerificationEmail, passwordResetEmailHtml, emailShell, verifyEmailTransport, escapeHtml, stripHeaderChars, buildLink };
+module.exports = { sendEmail, whenEmailsSettle, sendOrderConfirmation, sendStatusUpdate, sendVerificationEmail, passwordResetEmailHtml, emailShell, verifyEmailTransport, escapeHtml, stripHeaderChars, buildLink, buildReviewLink, reviewInviteBlock };
