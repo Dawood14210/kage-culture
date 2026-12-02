@@ -32,6 +32,19 @@ module.exports = {
   // Product images: front + back + up to this many extra gallery photos
   MAX_EXTRA_IMAGES: 4,
 
+  // Homepage category cards (admin-managed strip on the home page).
+  // The strip holds at most MAX_CATEGORY_CARDS tiles; names/descriptions are
+  // capped so the two-line tile layout cannot be blown out by long copy. A
+  // card without an uploaded photo renders CATEGORY_CARD_PLACEHOLDER until
+  // the admin swaps in a real one.
+  MAX_CATEGORY_CARDS: 8,
+  MAX_CATEGORY_CARD_LABEL: 40,
+  MAX_CATEGORY_CARD_DESC: 90,
+  MAX_CATEGORY_CARD_HREF: 500,
+  CATEGORY_CARD_PLACEHOLDER: '/images/category-placeholder.jpg',
+  // Fallback link for a new card whose owner leaves the link field empty.
+  CATEGORY_CARD_DEFAULT_HREF: '/collection/all',
+
   // Optional product options (Colors, Designs, Custom Size measurement fields)
   MAX_PRODUCT_COLORS: 16,
   MAX_PRODUCT_DESIGNS: 16,

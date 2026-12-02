@@ -2159,6 +2159,177 @@ async function main() {
     }
   });
 
+  await check('admin can add, edit, remove and restore home page cards', async () => {
+    // The home strip is no longer four deploy-time constants: the owner
+    // manages the whole list from the panel. Built-ins are removed
+    // reversibly (the defaults live in code); custom cards are deleted for
+    // good, uploaded photo included. Every mutation is session + CSRF gated,
+    // and every text/link value is validated server-side before it can ever
+    // reach storefront markup.
+    const DEFAULT_IDS = ['graphic-tees', 'anime', 'pants', 'custom-stickers'];
+    const mutate = async (method, path, body) => {
+      const csrf = await getCsrf();
+      const headers = { Cookie: `${adminCookie}; ${csrf.cookie}`, 'X-CSRF-Token': csrf.token };
+      if (body !== undefined) headers['Content-Type'] = 'application/json';
+      const res = await fetch(`http://127.0.0.1:${PORT}${path}`, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body)
+      });
+      return { status: res.status, json: await res.json().catch(() => ({})) };
+    };
+    const adminState = async () => {
+      const csrf = await getCsrf();
+      const res = await fetch(`http://127.0.0.1:${PORT}/api/admin/category-cards`, {
+        headers: { Cookie: `${adminCookie}; ${csrf.cookie}` }
+      });
+      return res.json();
+    };
+    const publicCards = async () => (await request(PORT, 'GET', '/api/category-cards')).json;
+    const restoreDefaults = async () => {
+      // Best-effort: put the strip back to the shipped four.
+      const state = await adminState();
+      for (const card of state.cards) {
+        if (!DEFAULT_IDS.includes(card.id)) await mutate('DELETE', `/api/admin/category-cards/${card.id}`);
+      }
+      for (const removed of state.removed) {
+        await mutate('POST', `/api/admin/category-cards/${removed.id}/restore`);
+      }
+    };
+    try {
+      // The public payload gained the card copy, the link and the built-in flag.
+      const initial = await publicCards();
+      assert.deepStrictEqual(initial.map(c => c.id), DEFAULT_IDS, 'the shipped four, in strip order');
+      for (const card of initial) {
+        assert.ok(card.desc && card.href && card.builtIn === true, `${card.id} carries desc, href and builtIn`);
+      }
+      assert.strictEqual(initial.find(c => c.id === 'custom-stickers').href, '/custom-stickers');
+
+      // Auth + CSRF gates on the create route.
+      const anonCsrf = await getCsrf();
+      const anon = await fetch(`http://127.0.0.1:${PORT}/api/admin/category-cards`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: anonCsrf.cookie, 'X-CSRF-Token': anonCsrf.token },
+        body: JSON.stringify({ label: 'Anon' })
+      });
+      assert.strictEqual(anon.status, 401, 'creating a card requires an admin session');
+      const noCsrfToken = await getCsrf();
+      const missingCsrf = await fetch(`http://127.0.0.1:${PORT}/api/admin/category-cards`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: `${adminCookie}; ${noCsrfToken.cookie}` },
+        body: JSON.stringify({ label: 'No CSRF' })
+      });
+      assert.strictEqual(missingCsrf.status, 403, 'mutations require the CSRF token');
+
+      // Server-side validation of text and links.
+      assert.strictEqual((await mutate('POST', '/api/admin/category-cards', { label: '   ' })).status, 400, 'a nameless card is refused');
+      for (const badHref of ['javascript:alert(1)', '//evil.example/x', 'http://insecure.example', '/uploads/../etc']) {
+        const refused = await mutate('POST', '/api/admin/category-cards', { label: 'Evil', href: badHref });
+        assert.strictEqual(refused.status, 400, `${badHref} must be refused`);
+      }
+
+      // Add a card.
+      const created = await mutate('POST', '/api/admin/category-cards', { label: 'Hoodies', desc: 'Heavyweight layers.', href: '/collection/all' });
+      assert.strictEqual(created.status, 200, JSON.stringify(created.json));
+      assert.match(created.json.card.id, /^custom-[a-z0-9]+-[a-z0-9]+$/, 'custom ids are opaque and safe');
+      assert.strictEqual(created.json.cards.length, 5);
+      assert.deepStrictEqual(created.json.cards.map(c => c.id).slice(0, 4), DEFAULT_IDS, 'the shipped four keep their order');
+      assert.strictEqual(created.json.cards[4].label, 'Hoodies');
+      assert.strictEqual(created.json.removed.length, 0);
+      const withHoodie = await publicCards();
+      assert.strictEqual(withHoodie.length, 5);
+      assert.strictEqual(withHoodie[4].href, '/collection/all');
+      assert.strictEqual(withHoodie[4].image, '/images/category-placeholder.jpg', 'a card without a photo shows the placeholder');
+      assert.strictEqual(withHoodie[4].isCustom, false);
+      const placeholderFile = await fetch(`http://127.0.0.1:${PORT}/images/category-placeholder.jpg`);
+      assert.strictEqual(placeholderFile.status, 200, 'the placeholder asset really ships');
+
+      // The photo route accepts a custom card too.
+      const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+      const upCsrf = await getCsrf();
+      const form = new FormData();
+      form.append('image', new Blob([PNG], { type: 'image/png' }), 'hoodie.png');
+      const up = await fetch(`http://127.0.0.1:${PORT}/api/admin/category-cards/${created.json.card.id}/image`, {
+        method: 'POST',
+        headers: { Cookie: `${adminCookie}; ${upCsrf.cookie}`, 'X-CSRF-Token': upCsrf.token },
+        body: form
+      });
+      const upBody = await up.json();
+      assert.strictEqual(up.status, 200, JSON.stringify(upBody));
+      const hoodied = upBody.cards.find(c => c.id === created.json.card.id);
+      assert.strictEqual(hoodied.isCustom, true);
+      assert.match(hoodied.image, /^\/uploads\//);
+      assert.ok(Array.isArray(upBody.removed), 'mutation responses carry the same { cards, removed } state');
+
+      // Edit the text; the photo must survive untouched.
+      const edited = await mutate('PATCH', `/api/admin/category-cards/${created.json.card.id}`, { label: 'Winter Hoodies', desc: 'Fleece-lined.', href: '/collection/anime' });
+      assert.strictEqual(edited.status, 200, JSON.stringify(edited.json));
+      const editedCard = (await publicCards()).find(c => c.id === created.json.card.id);
+      assert.strictEqual(editedCard.label, 'Winter Hoodies');
+      assert.strictEqual(editedCard.desc, 'Fleece-lined.');
+      assert.strictEqual(editedCard.href, '/collection/anime');
+      assert.strictEqual(editedCard.image, hoodied.image, 'a text edit never touches the photo');
+      assert.strictEqual((await mutate('PATCH', `/api/admin/category-cards/${created.json.card.id}`, {})).status, 400, 'an empty patch is refused');
+
+      // Removing a built-in is reversible and lands back in its shipped spot.
+      const removedPants = await mutate('DELETE', '/api/admin/category-cards/pants');
+      assert.strictEqual(removedPants.status, 200);
+      assert.ok(!removedPants.json.cards.some(c => c.id === 'pants'));
+      const removedPantsEntry = removedPants.json.removed.find(c => c.id === 'pants');
+      assert.ok(removedPantsEntry && removedPantsEntry.builtIn === true, 'the removed built-in is listed with its copy');
+      const restoredPants = await mutate('POST', '/api/admin/category-cards/pants/restore');
+      assert.strictEqual(restoredPants.status, 200);
+      assert.deepStrictEqual(
+        restoredPants.json.cards.map(c => c.id),
+        ['graphic-tees', 'anime', 'pants', 'custom-stickers', created.json.card.id],
+        'a restored built-in lands back in its shipped position, custom cards stay at the end'
+      );
+
+      // Deleting a custom card removes its uploaded photo for good.
+      const deleted = await mutate('DELETE', `/api/admin/category-cards/${created.json.card.id}`);
+      assert.strictEqual(deleted.status, 200);
+      assert.ok(!deleted.json.cards.some(c => c.id === created.json.card.id));
+      assert.ok(!deleted.json.removed.some(c => c.id === created.json.card.id), 'custom cards leave no restore trace');
+      const gone = await fetch(`http://127.0.0.1:${PORT}${hoodied.image}`);
+      assert.strictEqual(gone.status, 404, 'the deleted card photo is gone');
+      assert.deepStrictEqual((await publicCards()).map(c => c.id), DEFAULT_IDS);
+
+      // Unknown ids and pointless restores are refused.
+      assert.strictEqual((await mutate('PATCH', '/api/admin/category-cards/not-a-card', { label: 'X' })).status, 404);
+      assert.strictEqual((await mutate('DELETE', '/api/admin/category-cards/not-a-card')).status, 404);
+      assert.strictEqual((await mutate('POST', '/api/admin/category-cards/not-a-card/restore')).status, 404);
+      assert.strictEqual((await mutate('POST', '/api/admin/category-cards/pants/restore')).status, 400, 'a card already on the strip cannot be restored twice');
+
+      // The strip always keeps at least one card, and restores rebuild the
+      // shipped order from any state.
+      for (const id of ['graphic-tees', 'anime', 'custom-stickers']) {
+        assert.strictEqual((await mutate('DELETE', `/api/admin/category-cards/${id}`)).status, 200);
+      }
+      const lastCard = await mutate('DELETE', '/api/admin/category-cards/pants');
+      assert.strictEqual(lastCard.status, 400, 'the final card cannot be removed');
+      assert.strictEqual((await publicCards()).length, 1);
+      for (const id of ['graphic-tees', 'anime', 'custom-stickers']) {
+        assert.strictEqual((await mutate('POST', `/api/admin/category-cards/${id}/restore`)).status, 200);
+      }
+      assert.deepStrictEqual((await publicCards()).map(c => c.id), DEFAULT_IDS);
+
+      // The strip is capped.
+      const cap = require('../config').MAX_CATEGORY_CARDS;
+      const made = [];
+      for (let i = 0; i < cap - DEFAULT_IDS.length; i++) {
+        const res = await mutate('POST', '/api/admin/category-cards', { label: 'Cap ' + i });
+        assert.strictEqual(res.status, 200);
+        made.push(res.json.card.id);
+      }
+      assert.strictEqual((await mutate('POST', '/api/admin/category-cards', { label: 'One too many' })).status, 400, 'the card cap is enforced');
+      for (const id of made) await mutate('DELETE', `/api/admin/category-cards/${id}`);
+      assert.deepStrictEqual((await publicCards()).map(c => c.id), DEFAULT_IDS, 'back to the shipped four');
+    } finally {
+      try { await restoreDefaults(); } catch (e) { /* best effort */ }
+      assert.deepStrictEqual((await publicCards()).map(c => c.id), DEFAULT_IDS, 'the strip is left in its default state');
+    }
+  });
+
   await check('admin can create a product with an image, unit cost and stock', async () => {
     const oldVercel = process.env.VERCEL;
     const oldBlobToken = process.env.BLOB_READ_WRITE_TOKEN;

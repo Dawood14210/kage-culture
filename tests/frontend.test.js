@@ -449,18 +449,34 @@ async function ready(win) {
       console.log('✅ Detail tabs: per-product Fabric & Care / Fit Guide, generic copy preserved as the fallback');
     }
 
-    // ---- Home category card photos: custom swaps out the bundled <picture> ----
+    // ---- Home category cards: photo swaps, structural rebuilds, resilience ----
     {
       const cw = w, cd = d;
       const thumbOf = (cat) => cd.querySelector(`#categoryStrip .cat-tile[data-cat="${cat}"] .cat-thumb`);
+      const tileOf = (cat) => cd.querySelector(`#categoryStrip .cat-tile[data-cat="${cat}"]`);
+      // The payload the server sends for the shipped strip. Its copy and links
+      // are byte-identical to the static markup, so applying it must not
+      // rebuild anything — the photo-only path keeps the shipped DOM.
+      const serverCards = () => ([
+        { id: 'graphic-tees', label: 'Graphic Tees', desc: 'Bold prints on oversized fits.', href: '/collection/graphic-tees', image: '/images/graphic-tees.jpg', alt: 'Graphic Tees', isCustom: false, builtIn: true },
+        { id: 'anime', label: 'Anime Shirts', desc: 'Original art on premium cotton.', href: '/collection/anime', image: '/images/anime-shirts.jpg', alt: 'Anime Shirts', isCustom: false, builtIn: true },
+        { id: 'pants', label: 'Pants', desc: 'Relaxed fits for every drop.', href: '/collection/pants', image: '/images/pants.jpg', alt: 'Pants', isCustom: false, builtIn: true },
+        { id: 'custom-stickers', label: 'Custom Stickers', desc: 'Your design, our print.', href: '/custom-stickers', image: '/images/custom-stickers.jpg', alt: 'Custom Stickers', isCustom: false, builtIn: true }
+      ]);
+
       // The bundled markup is the default; capture it before any swap.
       const defaultThumb = thumbOf('pants').innerHTML;
       assert.ok(/<picture>/.test(defaultThumb), 'the fixture ships a <picture> with WebP crops');
 
-      cw.applyCategoryCardPhotos([{
-        id: 'pants', label: 'Pants', image: '/uploads/pants-custom.webp', alt: 'Custom pants art', isCustom: true,
+      // A photo swap differs from the shipped strip only in the photo: the
+      // tiles must stay put and just their thumbs change.
+      const pantsSwapped = serverCards().map(c => c.id === 'pants' ? {
+        ...c, image: '/uploads/pants-custom.webp', alt: 'Custom pants art', isCustom: true,
         srcset: '/uploads/pants-custom-300.webp 300w, /uploads/pants-custom.webp 600w', width: 600, height: 600
-      }]);
+      } : c);
+      const pantsTileBeforeSwap = tileOf('pants');
+      cw.applyCategoryCardPhotos(pantsSwapped);
+      assert.equal(tileOf('pants'), pantsTileBeforeSwap, 'a photo swap never rebuilds the tile');
       assert.equal(/<picture>/.test(thumbOf('pants').innerHTML), false, 'a custom photo drops the bundled <picture> so its crops cannot win');
       assert.equal(thumbOf('pants').querySelector('img').getAttribute('src'), '/uploads/pants-custom.webp');
       assert.equal(thumbOf('pants').querySelector('img').getAttribute('alt'), 'Custom pants art');
@@ -478,16 +494,64 @@ async function ready(win) {
       assert.equal(/<picture>/.test(thumbOf('anime').innerHTML), true, 'other cards keep their bundled photo');
 
       // Resetting restores the shipped <picture> markup verbatim.
-      cw.applyCategoryCardPhotos([{ id: 'pants', label: 'Pants', image: '/images/pants.jpg', alt: 'Pants', isCustom: false }]);
+      cw.applyCategoryCardPhotos(serverCards());
       assert.equal(thumbOf('pants').innerHTML, defaultThumb, 'reset restores the bundled markup exactly');
 
-      // A malformed payload must never replace a photo or throw.
+      // A malformed or empty payload must never replace a card or throw.
       const before = thumbOf('anime').innerHTML;
       cw.applyCategoryCardPhotos(null);
+      cw.applyCategoryCardPhotos([]);
       cw.applyCategoryCardPhotos([{ id: 'anime' }, { id: 'nope', image: 'x' }]);
-      assert.equal(thumbOf('anime').innerHTML, before, 'a malformed payload leaves the photos alone');
+      assert.equal(thumbOf('anime').innerHTML, before, 'a malformed payload leaves the cards alone');
 
-      // A non-OK response keeps the bundled photos and surfaces no error. Kept
+      // ---- Structural changes (the admin edited the strip) rebuild it ----
+      const edited = serverCards().map(c => c.id === 'pants'
+        ? { ...c, label: 'Cargo Pants', desc: 'Relaxed cargo fits.', href: '/collection/pants' }
+        : c);
+      edited.push({ id: 'custom-abc123', label: 'Hoodies', desc: 'Heavyweight layers.', href: '/collection/all', image: '/images/category-placeholder.jpg', alt: 'Hoodies', isCustom: false, builtIn: false });
+      const tiles = () => [...cd.querySelectorAll('#categoryStrip .cat-tile')];
+      cw.applyCategoryCardPhotos(edited);
+      assert.equal(tiles().length, 5, 'an added card grows the strip');
+      assert.deepEqual(tiles().map(t => t.dataset.cat), ['graphic-tees', 'anime', 'pants', 'custom-stickers', 'custom-abc123'], 'the payload order rules');
+      const cargo = tileOf('pants');
+      assert.equal(cargo.querySelector('.cat-name').textContent, 'Cargo Pants', 'an edited name renders');
+      assert.equal(cargo.querySelector('.cat-desc').textContent, 'Relaxed cargo fits.', 'an edited description renders');
+      assert.equal(cargo.getAttribute('href'), '/collection/pants');
+      assert.equal(cargo.dataset.route, 'collection', 'known collection links keep SPA routing');
+      assert.equal(cargo.dataset.filter, 'pants');
+      assert.equal(cargo.id, 'catTilePants', 'the pants tile keeps its DOM id');
+      assert.ok(cargo.hasAttribute('data-stock-category'), 'stock-awareness survives the rebuild');
+      assert.ok(/Explore/.test(cargo.querySelector('.cat-shop').textContent), 'every rebuilt card keeps its Explore link');
+      const hoodie = tileOf('custom-abc123');
+      assert.equal(hoodie.querySelector('.cat-name').textContent, 'Hoodies');
+      assert.equal(hoodie.querySelector('img').getAttribute('src'), '/images/category-placeholder.jpg', 'a card without a photo shows the placeholder');
+      assert.equal(hoodie.querySelector('img').getAttribute('sizes'), '(min-width: 1024px) 150px, 104px');
+      assert.equal(hoodie.dataset.route, 'collection', '/collection/all is a real SPA route');
+
+      // Removing a card again takes its tile with it.
+      cw.applyCategoryCardPhotos(edited.filter(c => c.id !== 'custom-abc123'));
+      assert.equal(tiles().length, 4, 'a removed card leaves the strip');
+
+      // Admin copy can never become markup.
+      const hostile = serverCards().map(c => c.id === 'anime'
+        ? { ...c, label: '<img src=x onerror=alert(1)>', desc: '<script>alert(2)</script>' }
+        : c);
+      cw.applyCategoryCardPhotos(hostile);
+      assert.equal(tileOf('anime').querySelector('.cat-name').textContent, '<img src=x onerror=alert(1)>', 'the label renders as text');
+      assert.equal(cd.querySelectorAll('#categoryStrip .cat-name img, #categoryStrip .cat-desc script').length, 0, 'no element is injected from card copy');
+
+      // An identical payload must not rebuild (node identity proves it).
+      const stable = serverCards();
+      cw.applyCategoryCardPhotos(stable);
+      const stableTiles = tiles();
+      cw.applyCategoryCardPhotos(stable);
+      assert.ok(tiles().every((t, i) => t === stableTiles[i]), 'repeated identical payloads keep the same nodes');
+
+      // Put the shipped strip back for the scenarios that follow.
+      cw.applyCategoryCardPhotos(serverCards());
+      assert.equal(tiles().length, 4);
+
+      // A non-OK response keeps the current cards and surfaces no error. Kept
       // synchronous: this suite closes each jsdom window aggressively, so a
       // pending promise from an earlier window is not a safe place to assert.
       const realFetch = cw.fetch;
@@ -495,10 +559,154 @@ async function ready(win) {
       cw.fetch = () => { requested++; return Promise.resolve({ ok: false, json: async () => [] }); };
       cw.syncCategoryCardPhotos();
       cw.syncCategoryCardPhotos();
-      assert.equal(requested, 2, 'each refresh asks for the current photos once');
+      assert.equal(requested, 2, 'each refresh asks for the current cards once');
       cw.fetch = realFetch;
-      assert.equal(/<picture>/.test(thumbOf('anime').innerHTML), true, 'a failed photo request keeps the bundled image');
-      console.log('✅ Home category photos: custom swaps, reset restores, failures keep the bundled art');
+      assert.equal(/<picture>/.test(thumbOf('anime').innerHTML), true, 'a failed card request keeps the bundled image');
+      console.log('✅ Home category cards: photo swaps, add/edit/remove rebuilds, hostile copy stays text, failures keep the screen');
+    }
+
+    // ---- Homepage Cards tab: add / edit / remove / restore from the panel ----
+    {
+      // A stub of the admin API so the scenario never touches the shared DB;
+      // it mirrors the server contract ({ cards, removed } + mutations).
+      const DEFAULT_CARDS = () => ([
+        { id: 'graphic-tees', label: 'Graphic Tees', desc: 'Bold prints on oversized fits.', href: '/collection/graphic-tees', image: '/images/graphic-tees.jpg', alt: 'Graphic Tees', isCustom: false, builtIn: true },
+        { id: 'anime', label: 'Anime Shirts', desc: 'Original art on premium cotton.', href: '/collection/anime', image: '/images/anime-shirts.jpg', alt: 'Anime Shirts', isCustom: false, builtIn: true },
+        { id: 'pants', label: 'Pants', desc: 'Relaxed fits for every drop.', href: '/collection/pants', image: '/images/pants.jpg', alt: 'Pants', isCustom: false, builtIn: true },
+        { id: 'custom-stickers', label: 'Custom Stickers', desc: 'Your design, our print.', href: '/custom-stickers', image: '/images/custom-stickers.jpg', alt: 'Custom Stickers', isCustom: false, builtIn: true }
+      ]);
+      const stub = { cards: DEFAULT_CARDS(), removed: [], seq: 0 };
+      const state = () => ({ ok: true, cards: stub.cards.map(c => ({ ...c })), removed: stub.removed.map(c => ({ ...c })) });
+      const calls = [];
+      const ap = page(adminHtml, '/admin', {
+        fetchImpl: (url, options) => {
+          const u = String(url);
+          const method = (options && options.method) || 'GET';
+          calls.push({ url: u, method, body: options && options.body });
+          if (u.includes('/api/admin/me')) return Promise.resolve({ ok: false, status: 401, json: async () => ({}) });
+          if (u.startsWith('/api/csrf')) return Promise.resolve({ ok: true, status: 200, json: async () => ({ token: 'stub-token' }) });
+          const base = u.split('?')[0];
+          if (base === '/api/admin/category-cards' && method === 'GET') {
+            return Promise.resolve({ ok: true, status: 200, json: async () => state() });
+          }
+          if (base === '/api/admin/category-cards' && method === 'POST') {
+            const body = JSON.parse(options.body || '{}');
+            stub.seq += 1;
+            const card = {
+              id: 'custom-stub' + stub.seq, label: body.label, desc: body.desc || '',
+              href: body.href || '/collection/all', image: '/images/category-placeholder.jpg',
+              alt: body.label, isCustom: false, builtIn: false
+            };
+            stub.cards.push(card);
+            return Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true, card, ...state() }) });
+          }
+          const editMatch = /^\/api\/admin\/category-cards\/([^/]+)$/.exec(base);
+          if (editMatch && method === 'PATCH') {
+            const card = stub.cards.find(c => c.id === editMatch[1]);
+            if (!card) return Promise.resolve({ ok: false, status: 404, json: async () => ({ error: 'Unknown category card.' }) });
+            const body = JSON.parse(options.body || '{}');
+            if (body.label !== undefined) card.label = body.label;
+            if (body.desc !== undefined) card.desc = body.desc;
+            if (body.href !== undefined) card.href = body.href;
+            return Promise.resolve({ ok: true, status: 200, json: async () => state() });
+          }
+          if (editMatch && method === 'DELETE') {
+            const idx = stub.cards.findIndex(c => c.id === editMatch[1]);
+            if (idx === -1) return Promise.resolve({ ok: false, status: 404, json: async () => ({ error: 'Unknown category card.' }) });
+            const [gone] = stub.cards.splice(idx, 1);
+            if (gone.builtIn) stub.removed.push(gone);
+            return Promise.resolve({ ok: true, status: 200, json: async () => state() });
+          }
+          const restoreMatch = /^\/api\/admin\/category-cards\/([^/]+)\/restore$/.exec(base);
+          if (restoreMatch && method === 'POST') {
+            const idx = stub.removed.findIndex(c => c.id === restoreMatch[1]);
+            if (idx === -1) return Promise.resolve({ ok: false, status: 400, json: async () => ({ error: 'Unknown category card.' }) });
+            const [back] = stub.removed.splice(idx, 1);
+            stub.cards.push(back);
+            return Promise.resolve({ ok: true, status: 200, json: async () => state() });
+          }
+          return Promise.resolve({ ok: true, status: 200, json: async () => ({}) });
+        }
+      });
+      windows.push(ap);
+      const aw = ap.window, ad = ap.window.document;
+      // The panel shows its login screen without a session, but the section
+      // machinery runs regardless (the same pattern the order scenario uses).
+      for (let i = 0; i < 40 && ad.getElementById('loginPage').style.display !== 'flex'; i++) await wait(25);
+      ad.querySelector('.sidebar-item[data-section="homepage"]').click();
+      for (let i = 0; i < 40 && !ad.querySelector('#cardPhotoGrid .card-photo'); i++) await wait(25);
+
+      const grid = () => ad.getElementById('cardPhotoGrid');
+      const cardRow = (id) => grid().querySelector(`.card-photo[data-card-id="${id}"]`);
+      const rowByName = (name) => [...grid().querySelectorAll('.card-photo')].find(r => r.querySelector('.card-photo-name').textContent === name);
+      assert.equal(grid().querySelectorAll('.card-photo').length, 4, 'the four shipped cards render');
+      assert.equal(ad.getElementById('cardCount').textContent, '4 cards on the home page');
+      assert.ok(ad.getElementById('removedCardsSection').hidden, 'nothing removed yet');
+      const pantsRow = cardRow('pants');
+      assert.equal(pantsRow.querySelector('.card-photo-name').textContent, 'Pants');
+      assert.equal(pantsRow.querySelector('.card-photo-desc').textContent, 'Relaxed fits for every drop.', 'the card copy is visible for editing');
+      assert.equal(pantsRow.querySelector('.card-photo-link').textContent, '/collection/pants');
+      assert.ok(pantsRow.querySelector('[data-action="edit-card"]'), 'every card gets an Edit text button');
+      assert.ok(pantsRow.querySelector('[data-action="pick-card-photo"]'), 'and keeps its photo button');
+      assert.equal(pantsRow.querySelector('[data-action="remove-card"]').textContent, 'Remove', 'built-ins say Remove, not Delete');
+
+      // Add a card through the dialog.
+      ad.querySelector('[data-action="add-card"]').click();
+      const modal = ad.getElementById('cardEditModal');
+      assert.equal(modal.hidden, false, 'the add-card dialog opens');
+      assert.equal(ad.getElementById('cardEditTitle').textContent, 'Add card');
+      assert.equal(ad.getElementById('cardEditPhotoRow').hidden, false, 'a new card can pick its photo up front');
+      ad.getElementById('cardEditLabel').value = 'Hoodies';
+      ad.getElementById('cardEditDesc').value = 'Heavyweight layers.';
+      ad.getElementById('cardEditHref').value = '/collection/all';
+      ad.getElementById('cardEditForm').dispatchEvent(new aw.Event('submit', { bubbles: true, cancelable: true }));
+      for (let i = 0; i < 40 && grid().querySelectorAll('.card-photo').length !== 5; i++) await wait(25);
+      assert.equal(modal.hidden, true, 'the dialog closes after saving');
+      const hoodieRow = rowByName('Hoodies');
+      assert.ok(hoodieRow, 'the new card renders in the grid');
+      assert.equal(hoodieRow.querySelector('[data-action="remove-card"]').textContent, 'Delete', 'custom cards say Delete');
+      assert.ok(calls.some(c => c.method === 'POST' && c.url === '/api/admin/category-cards' && JSON.parse(c.body).label === 'Hoodies'), 'the create call carries the form values');
+
+      // Edit the text of an existing card.
+      cardRow('anime').querySelector('[data-action="edit-card"]').click();
+      assert.equal(ad.getElementById('cardEditTitle').textContent, 'Edit card');
+      assert.equal(ad.getElementById('cardEditLabel').value, 'Anime Shirts', 'the dialog prefills the card');
+      assert.equal(ad.getElementById('cardEditDesc').value, 'Original art on premium cotton.');
+      assert.equal(ad.getElementById('cardEditPhotoRow').hidden, true, 'photo changes stay on the Change photo button');
+      ad.getElementById('cardEditLabel').value = 'Anime Tees';
+      ad.getElementById('cardEditForm').dispatchEvent(new aw.Event('submit', { bubbles: true, cancelable: true }));
+      for (let i = 0; i < 40 && cardRow('anime').querySelector('.card-photo-name').textContent !== 'Anime Tees'; i++) await wait(25);
+      assert.equal(cardRow('anime').querySelector('.card-photo-name').textContent, 'Anime Tees', 'the edit renders');
+      assert.ok(calls.some(c => c.method === 'PATCH' && /\/api\/admin\/category-cards\/anime$/.test(c.url)), 'the edit call PATCHes the card');
+
+      // Remove a built-in: in-page confirmation, then Removed cards → Restore.
+      cardRow('pants').querySelector('[data-action="remove-card"]').click();
+      const confirmModal = ad.getElementById('orderConfirmModal');
+      assert.equal(confirmModal.hidden, false, 'removal asks for an in-page confirmation');
+      assert.match(ad.getElementById('orderConfirmMessage').textContent, /Remove "Pants" from the home page\?/);
+      assert.match(ad.getElementById('orderConfirmMessage').textContent, /restore it/i, 'the wording promises reversibility');
+      ad.querySelector('[data-action="accept-order-confirm"]').click();
+      for (let i = 0; i < 40 && cardRow('pants'); i++) await wait(25);
+      assert.equal(cardRow('pants'), null, 'the removed card leaves the grid');
+      assert.equal(ad.getElementById('removedCardsSection').hidden, false, 'the Removed cards section appears');
+      const removedRow = ad.querySelector('#removedCardsList .removed-card');
+      assert.ok(removedRow && /Pants/.test(removedRow.textContent), 'the removed built-in is listed for restore');
+      removedRow.querySelector('[data-action="restore-card"]').click();
+      for (let i = 0; i < 40 && !cardRow('pants'); i++) await wait(25);
+      assert.ok(cardRow('pants'), 'Restore brings the card back');
+      assert.equal(ad.getElementById('removedCardsSection').hidden, true, 'the Removed section hides when empty');
+      assert.ok(calls.some(c => c.method === 'POST' && /\/api\/admin\/category-cards\/pants\/restore$/.test(c.url)), 'Restore calls the restore endpoint');
+
+      // Deleting a custom card is worded as permanent — and only then.
+      rowByName('Hoodies').querySelector('[data-action="remove-card"]').click();
+      assert.match(ad.getElementById('orderConfirmMessage').textContent, /Delete "Hoodies"\?/, 'custom cards get the Delete wording');
+      assert.match(ad.getElementById('orderConfirmMessage').textContent, /cannot be undone/i);
+      assert.equal(ad.getElementById('orderConfirmModal').querySelector('[data-action="accept-order-confirm"]').textContent, 'Delete card');
+      ad.querySelector('[data-action="accept-order-confirm"]').click();
+      for (let i = 0; i < 40 && rowByName('Hoodies'); i++) await wait(25);
+      assert.equal(rowByName('Hoodies'), undefined, 'the custom card is gone');
+      assert.equal(grid().querySelectorAll('.card-photo').length, 4, 'the shipped four remain');
+      console.log('✅ Homepage Cards tab: add, edit text, remove built-in, restore, delete custom — all without a browser dialog');
     }
 
     if (true) {

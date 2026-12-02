@@ -2320,3 +2320,65 @@ API payloads — the admin best-seller units and the best-seller sort use them
 contract comment was updated to match. Full `npm test` green: 186/186 E2E,
 89 frontend scenarios, plus the rate-limit, storefront-regression,
 upgrade-migration, mail-config and product-options suites.
+
+---
+
+## 2026-12-02 — Homepage category cards: full admin CRUD
+
+Owner request: the **Homepage Cards** tab could only swap the photos of the
+four fixed cards in the home strip. The panel can now **add cards, edit a
+card's text (name / description / link), remove cards, and restore removed
+built-ins** — no deploy required.
+
+**Data.** No schema change: the ordered card list lives in `app_settings`
+under `category_cards.list.v1` as JSON (`[{id,label,desc,href}]`), falling
+back to the four bundled defaults in code when missing or malformed
+(`utils/categoryCards.js` now carries each default's `desc`/`href` too). The
+existing per-card photo keys (`category_card.<id>.image/.alt/.meta`) are
+unchanged; custom cards get opaque `custom-…` ids. Validation: name required
+(≤40 chars, control chars/whitespace sanitised), description ≤90, link is a
+same-origin path or an absolute `https://` URL only (protocol-relative,
+`javascript:`, traversal and quoted values refused), the strip is capped at
+`MAX_CATEGORY_CARDS` (8) and can never drop below one card.
+
+**API.** Public `GET /api/category-cards` stays an array — now in list order,
+visible cards only, each with `desc`, `href` and `builtIn`. Admin:
+`GET /api/admin/category-cards` returns `{cards, removed}` (removed =
+restorable built-ins, keeping the photo they had when removed); new
+`POST /api/admin/category-cards` (create), `PATCH /:id` (edit text),
+`DELETE /:id` (remove; built-ins are restorable, custom cards delete their
+uploaded photo for good) and `POST /:id/restore`. Every mutation is
+`requireCsrf + requireAuth`; the photo routes accept any card on the list.
+
+**Storefront.** The shipped static strip remains the no-JS/SEO default.
+`applyCategoryCardPhotos()` now receives the full strip state: while the
+payload matches the shipped copy and links the DOM is left byte-identical
+(photo-only path as before); the first structural change (rename, relink,
+add, remove) rebuilds the strip from the payload — same classes and
+attributes (`data-route`/`data-filter` for known collections,
+`data-stock-category`, the `catTilePants` id), all copy through
+`textContent`/DOM properties, so hostile payloads render as text, never
+markup. A malformed, empty or failed response is ignored and the current
+screen is kept. Cards without a photo render the new bundled
+`/images/category-placeholder.jpg` (9.8 KB, sharp-generated) until the owner
+swaps one in.
+
+**Admin UI.** The tab gains an **Add card** toolbar button, a per-card
+**Edit text** dialog (name/description/link, plus an optional photo when
+creating; focus-trapped, Esc closes, no browser prompt), **Remove**
+(built-in, reversible, in-page confirm) vs **Delete** (custom, permanent,
+confirm says so), and a **Removed cards** section with **Restore**.
+Built-in vs custom wording is driven by the new `builtIn` flag. The photo
+buttons, busy states and toasts are unchanged.
+
+**Tests.** New e2e check covers the whole API lifecycle (auth/CSRF gates,
+text/link validation, placeholder asset, photo upload on a custom card, text
+edits never touching the photo, deletion cleaning the upload, remove/restore
+ordering, last-card guard, the cap and unknown ids). New jsdom admin scenario
+drives add → edit → remove → restore → delete with real clicks against a
+stubbed API; the storefront scenario was rewritten for the full-state
+contract (photo swap does not rebuild, structural changes do, hostile copy
+stays text, unchanged payloads keep node identity, malformed payloads are
+ignored). Full `npm test` green: **187/187 E2E, 90 frontend scenarios**, plus
+rate-limit, storefront-regression, upgrade-migration, mail-config, a11y
+(209 admin contrast pairs) and product-options suites.

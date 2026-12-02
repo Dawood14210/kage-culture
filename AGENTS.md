@@ -74,6 +74,14 @@
   Orders tab opens), fixing zero counts beside populated lists. Decorative
   sparkline glyphs were removed from all five dashboard KPI tiles; text meta
   labels stay. Full suite still green (176/176 E2E, 87 frontend).
+- ✅ **2026-12-02 homepage cards are fully admin-managed:** the strip list
+  lives in `app_settings` (`category_cards.list.v1`, falling back to the four
+  bundled defaults); the panel adds / edits (name, description, link) / removes
+  / restores cards, custom cards use the existing sharp photo pipeline with a
+  bundled placeholder until a photo is uploaded. Public `/api/category-cards`
+  stays an array (gains `desc`/`href`/`builtIn`); the storefront rebuilds the
+  strip only when the payload structurally differs from the shipped markup, so
+  the default DOM stays byte-identical. Suite: 187/187 E2E, 90 frontend.
 - **Verification:** server + `PORT=3999 npm test` in one shell with cleanup:
   **176/176 E2E, 87 frontend scenarios**, all shared/migration/email suites
   green, admin light/dark 208 contrast pairs each ≥4.5:1 and focus rings green.

@@ -3771,9 +3771,14 @@
     // ================================================================
     // HOMEPAGE CATEGORY CARDS
     // ================================================================
-    // The four photos in the home page strip. Each is replaceable without a
-    // deploy; "Reset" deletes the override so the bundled file comes back.
+    // The cards in the home page strip: add one, edit its name / description
+    // / link, replace or reset its photo, remove it, and restore a removed
+    // built-in. The server owns every validation rule; the panel mirrors the
+    // { cards, removed } state back into the grid. Removing a built-in is
+    // reversible (it appears under "Removed cards"); deleting a custom card
+    // is for good, photo included — so only custom cards get the harsh wording.
     let categoryCardsBusy = false;
+    let categoryCardsState = { cards: [], removed: [] };
 
     function showCardError(message) {
       const el = document.getElementById('cardPhotoError');
@@ -3790,11 +3795,33 @@
       if (message) setTimeout(() => { el.classList.remove('show'); }, 4000);
     }
 
+    // Single entry point for every { cards, removed } payload (GET, and the
+    // body of each mutation response), so the grid, the removed list and the
+    // count can never disagree with the server.
+    function applyCategoryCardState(state) {
+      // Older responses were a bare array; tolerate that shape defensively.
+      if (Array.isArray(state)) state = { cards: state, removed: [] };
+      if (!state || !Array.isArray(state.cards)) return;
+      categoryCardsState = {
+        cards: state.cards,
+        removed: Array.isArray(state.removed) ? state.removed : []
+      };
+      renderCategoryCards(categoryCardsState.cards);
+      renderRemovedCards(categoryCardsState.removed);
+      const count = document.getElementById('cardCount');
+      if (count) {
+        count.textContent = categoryCardsState.cards.length
+          + (categoryCardsState.cards.length === 1 ? ' card' : ' cards')
+          + ' on the home page';
+      }
+    }
+
     function renderCategoryCards(cards) {
       const grid = document.getElementById('cardPhotoGrid');
       if (!grid) return;
       grid.innerHTML = '';
       cards.forEach(card => {
+        const custom = card.builtIn === false; // a card added from the panel
         const wrap = document.createElement('div');
         wrap.className = 'card-photo';
         wrap.dataset.cardId = card.id;
@@ -3820,11 +3847,24 @@
         const name = document.createElement('div');
         name.className = 'card-photo-name';
         name.textContent = card.label;
+        const desc = document.createElement('div');
+        desc.className = 'card-photo-desc';
+        desc.textContent = card.desc || '';
+        const link = document.createElement('div');
+        link.className = 'card-photo-link';
+        link.textContent = card.href || '';
         const status = document.createElement('div');
         status.className = 'card-photo-status';
         status.textContent = '';
         const actions = document.createElement('div');
         actions.className = 'card-photo-actions';
+
+        const editBtn = document.createElement('button');
+        editBtn.type = 'button';
+        editBtn.className = 'card-photo-edit';
+        editBtn.textContent = 'Edit text';
+        editBtn.dataset.action = 'edit-card';
+        editBtn.dataset.cardId = card.id;
 
         const uploadBtn = document.createElement('button');
         uploadBtn.type = 'button';
@@ -3836,16 +3876,32 @@
         const resetBtn = document.createElement('button');
         resetBtn.type = 'button';
         resetBtn.className = 'card-photo-reset';
-        resetBtn.textContent = 'Reset to default';
+        // Built-ins fall back to their bundled photo; custom cards fall back
+        // to the neutral placeholder.
+        resetBtn.textContent = custom ? 'Remove photo' : 'Reset to default';
         resetBtn.dataset.action = 'reset-card-photo';
         resetBtn.dataset.cardId = card.id;
-        // Nothing to reset while the bundled photo is in use.
+        // Nothing to reset while the default photo is in use.
         resetBtn.hidden = !card.isCustom;
         if (!card.isCustom) resetBtn.disabled = true;
 
+        const removeBtn = document.createElement('button');
+        removeBtn.type = 'button';
+        removeBtn.className = 'card-photo-remove';
+        removeBtn.textContent = custom ? 'Delete' : 'Remove';
+        removeBtn.title = custom
+          ? 'Delete this card and its uploaded photo for good'
+          : 'Take this card off the home page — you can restore it later';
+        removeBtn.dataset.action = 'remove-card';
+        removeBtn.dataset.cardId = card.id;
+
+        actions.appendChild(editBtn);
         actions.appendChild(uploadBtn);
         actions.appendChild(resetBtn);
+        actions.appendChild(removeBtn);
         body.appendChild(name);
+        body.appendChild(desc);
+        body.appendChild(link);
         body.appendChild(status);
         body.appendChild(actions);
         wrap.appendChild(frame);
@@ -3854,9 +3910,44 @@
       });
     }
 
+    function renderRemovedCards(removed) {
+      const section = document.getElementById('removedCardsSection');
+      const list = document.getElementById('removedCardsList');
+      if (!section || !list) return;
+      list.innerHTML = '';
+      const items = Array.isArray(removed) ? removed : [];
+      section.hidden = items.length === 0;
+      items.forEach(card => {
+        const row = document.createElement('div');
+        row.className = 'removed-card';
+        const thumb = document.createElement('img');
+        thumb.src = card.image;
+        thumb.alt = '';
+        thumb.loading = 'lazy';
+        thumb.width = 44;
+        thumb.height = 44;
+        const info = document.createElement('div');
+        info.className = 'removed-card-info';
+        const name = document.createElement('span');
+        name.className = 'removed-card-name';
+        name.textContent = card.label;
+        const restore = document.createElement('button');
+        restore.type = 'button';
+        restore.className = 'removed-card-restore';
+        restore.textContent = 'Restore';
+        restore.dataset.action = 'restore-card';
+        restore.dataset.cardId = card.id;
+        info.appendChild(name);
+        row.appendChild(thumb);
+        row.appendChild(info);
+        row.appendChild(restore);
+        list.appendChild(row);
+      });
+    }
+
     function setCardBusy(disabled) {
       categoryCardsBusy = disabled;
-      document.querySelectorAll('#cardPhotoGrid button').forEach(btn => { btn.disabled = disabled; });
+      document.querySelectorAll('#tab-homepage button, #cardEditModal button').forEach(btn => { btn.disabled = disabled; });
     }
 
     // Per-card feedback: the status line carries a spinner and the frame dims,
@@ -3881,13 +3972,12 @@
       }
       try {
         const res = await fetch('/api/admin/category-cards?_=' + Date.now(), { cache: 'no-store' });
-        if (!res.ok) throw new Error('Could not load the home page photos.');
-        const cards = await res.json();
-        if (!Array.isArray(cards)) throw new Error('Unexpected response.');
+        if (!res.ok) throw new Error('Could not load the home page cards.');
+        const data = await res.json();
         showCardError('');
-        renderCategoryCards(cards);
+        applyCategoryCardState(data);
       } catch (err) {
-        showCardError(err.message || 'Could not load the home page photos.');
+        showCardError(err.message || 'Could not load the home page cards.');
       } finally {
         clearListBusy(grid);
       }
@@ -3922,7 +4012,7 @@
           throw new Error(msg);
         }
         const data = await res.json();
-        if (Array.isArray(data.cards)) renderCategoryCards(data.cards);
+        applyCategoryCardState(data);
         showCardToast('Photo updated — it is live in the shop now.');
       } catch (err) {
         showCardError(err.message || 'Upload failed. Please try another photo.');
@@ -3935,6 +4025,7 @@
     async function resetCategoryCardPhoto(cardId) {
       if (categoryCardsBusy) return;
       showCardError('');
+      const card = (categoryCardsState.cards || []).find(c => c.id === cardId);
       setCardBusy(true);
       setCardStatus(cardId, SPINNER_HTML + ' Resetting…', true);
       try {
@@ -3945,8 +4036,10 @@
           throw new Error(msg);
         }
         const data = await res.json();
-        if (Array.isArray(data.cards)) renderCategoryCards(data.cards);
-        showCardToast('Reset to the original photo.');
+        applyCategoryCardState(data);
+        showCardToast(card && card.builtIn === false
+          ? 'Photo removed — the card shows its placeholder until you upload one.'
+          : 'Reset to the original photo.');
       } catch (err) {
         showCardError(err.message || 'Could not reset that photo.');
       } finally {
@@ -3977,6 +4070,181 @@
       input.dataset.cardId = cardId;
       input.click();
     }
+
+    // ---- Add / edit card (name, description, link) ----
+
+    // Client-side mirror of the server's link rule, so an obvious mistake is
+    // caught before the round trip; the server remains the authority.
+    function cardHrefLooksValid(value) {
+      const t = String(value == null ? '' : value).trim();
+      if (!t) return true; // empty → the server applies the default link
+      if (/^https:\/\//i.test(t)) return true;
+      return t.startsWith('/') && !t.startsWith('//') && !/[\s"'<>`\\]/.test(t);
+    }
+
+    function setCardEditError(message) {
+      const el = document.getElementById('cardEditError');
+      if (!el) return;
+      el.textContent = message || '';
+      el.style.display = message ? 'block' : 'none';
+    }
+
+    function openCardEditModal(cardId) {
+      const modal = document.getElementById('cardEditModal');
+      if (!modal) return;
+      const card = cardId ? (categoryCardsState.cards || []).find(c => c.id === cardId) : null;
+      if (cardId && !card) return;
+      modal.dataset.editId = card ? card.id : '';
+      document.getElementById('cardEditTitle').textContent = card ? 'Edit card' : 'Add card';
+      const saveBtn = document.getElementById('cardEditSave');
+      if (saveBtn) saveBtn.textContent = card ? 'Save changes' : 'Add card';
+      document.getElementById('cardEditLabel').value = card ? (card.label || '') : '';
+      document.getElementById('cardEditDesc').value = card ? (card.desc || '') : '';
+      document.getElementById('cardEditHref').value = card ? (card.href || '') : '';
+      // A photo is chosen when creating the card; existing cards use the
+      // dedicated "Change photo" button instead.
+      document.getElementById('cardEditPhotoRow').hidden = Boolean(card);
+      const photoInput = document.getElementById('cardEditPhoto');
+      if (photoInput) photoInput.value = '';
+      setCardEditError('');
+      modal._previousFocus = document.activeElement;
+      modal.hidden = false;
+      const firstField = document.getElementById('cardEditLabel');
+      if (firstField) firstField.focus();
+    }
+
+    function closeCardEditModal() {
+      const modal = document.getElementById('cardEditModal');
+      if (!modal || modal.hidden) return;
+      modal.hidden = true;
+      const back = modal._previousFocus;
+      modal._previousFocus = null;
+      if (back && typeof back.focus === 'function') back.focus();
+    }
+
+    async function submitCardEdit(e) {
+      if (e && e.preventDefault) e.preventDefault();
+      if (categoryCardsBusy) return;
+      const modal = document.getElementById('cardEditModal');
+      if (!modal || modal.hidden) return;
+      setCardEditError('');
+      const label = (document.getElementById('cardEditLabel').value || '').trim();
+      const desc = (document.getElementById('cardEditDesc').value || '').trim();
+      const href = (document.getElementById('cardEditHref').value || '').trim();
+      if (!label) { setCardEditError('Give the card a name.'); return; }
+      if (label.length > 40) { setCardEditError('Keep the name to 40 characters or fewer.'); return; }
+      if (desc.length > 90) { setCardEditError('Keep the description to 90 characters or fewer.'); return; }
+      if (!cardHrefLooksValid(href)) {
+        setCardEditError('The link must be an internal path like /collection/anime or a full https:// URL.');
+        return;
+      }
+      const editingId = modal.dataset.editId || '';
+      const photoInput = document.getElementById('cardEditPhoto');
+      const photoFile = !editingId && photoInput && photoInput.files ? photoInput.files[0] : null;
+      categoryCardsBusy = true;
+      setCardBusy(true);
+      const saveBtn = document.getElementById('cardEditSave');
+      if (saveBtn) saveBtn.textContent = editingId ? 'Saving…' : 'Adding…';
+      try {
+        if (editingId) {
+          const res = await fetch('/api/admin/category-cards/' + encodeURIComponent(editingId), {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ label, desc, href: href || undefined })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.error || 'Could not save that card.');
+          applyCategoryCardState(data);
+          closeCardEditModal();
+          showCardToast('Card updated — it goes live within about a minute.');
+        } else {
+          const res = await fetch('/api/admin/category-cards', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ label, desc, href: href || undefined })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.error || 'Could not add that card.');
+          applyCategoryCardState(data);
+          closeCardEditModal();
+          // Release the flag first: the upload path manages its own busy state.
+          categoryCardsBusy = false;
+          setCardBusy(false);
+          if (photoFile && data.card && data.card.id) {
+            await uploadCategoryCardPhoto(data.card.id, photoFile);
+          } else {
+            showCardToast('Card added — it goes live within about a minute. Use "Change photo" to add one.');
+          }
+        }
+      } catch (err) {
+        const message = err.message || 'Something went wrong. Please try again.';
+        if (modal && !modal.hidden) setCardEditError(message);
+        else showCardError(message);
+      } finally {
+        categoryCardsBusy = false;
+        setCardBusy(false);
+        if (saveBtn) saveBtn.textContent = editingId ? 'Save changes' : 'Add card';
+      }
+    }
+
+    // ---- Remove / restore ----
+
+    function openCardDeleteFlow(cardId) {
+      const card = (categoryCardsState.cards || []).find(c => c.id === cardId);
+      if (!card) return;
+      const custom = card.builtIn === false;
+      // The shared in-page confirmation — no browser confirm() anywhere.
+      askAdminConfirm(
+        custom
+          ? 'Delete "' + card.label + '"? The card and its uploaded photo will be removed for good. This cannot be undone.'
+          : 'Remove "' + card.label + '" from the home page? You can restore it from the Removed cards section at any time.',
+        () => removeCardConfirmed(card.id, custom),
+        custom ? 'Delete card' : 'Remove card'
+      );
+    }
+
+    async function removeCardConfirmed(cardId, custom) {
+      try {
+        const res = await fetch('/api/admin/category-cards/' + encodeURIComponent(cardId), { method: 'DELETE' });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'Could not remove that card.');
+        applyCategoryCardState(data);
+        showCardToast(custom ? 'Card deleted.' : 'Card removed — restore it any time from Removed cards.');
+      } catch (err) {
+        showCardError(err.message || 'Could not remove that card.');
+      }
+    }
+
+    async function restoreCard(cardId) {
+      if (categoryCardsBusy) return;
+      showCardError('');
+      setCardBusy(true);
+      try {
+        const res = await fetch('/api/admin/category-cards/' + encodeURIComponent(cardId) + '/restore', { method: 'POST' });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'Could not restore that card.');
+        applyCategoryCardState(data);
+        showCardToast('Card restored to the home page.');
+      } catch (err) {
+        showCardError(err.message || 'Could not restore that card.');
+      } finally {
+        setCardBusy(false);
+      }
+    }
+
+    // Keep keyboard focus within the card dialog; Escape closes it and
+    // returns focus to the button that opened it.
+    document.addEventListener('keydown', e => {
+      const modal = document.getElementById('cardEditModal');
+      if (!modal || modal.hidden) return;
+      if (e.key === 'Escape') { e.preventDefault(); closeCardEditModal(); return; }
+      if (e.key !== 'Tab') return;
+      const focusable = [...modal.querySelectorAll('button, input')].filter(el => !el.disabled && !el.closest('[hidden]'));
+      if (!focusable.length) return;
+      const first = focusable[0], last = focusable[focusable.length - 1];
+      if (e.shiftKey && (document.activeElement === first || !modal.contains(document.activeElement))) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && (document.activeElement === last || !modal.contains(document.activeElement))) { e.preventDefault(); first.focus(); }
+    });
 
     // ================================================================
     // INIT
@@ -4033,6 +4301,11 @@
       'quick-upload': () => handleQuickUpload(),
       'pick-card-photo': (el) => pickCategoryCardPhoto(el.dataset.cardId),
       'reset-card-photo': (el) => resetCategoryCardPhoto(el.dataset.cardId),
+      'add-card': () => openCardEditModal(null),
+      'edit-card': (el) => openCardEditModal(el.dataset.cardId),
+      'remove-card': (el) => openCardDeleteFlow(el.dataset.cardId),
+      'restore-card': (el) => restoreCard(el.dataset.cardId),
+      'close-card-modal': () => closeCardEditModal(),
       'clear-product-filters': () => clearProductFilters(),
       'delete-selected': () => deleteSelectedProducts(),
       'front-input': () => document.getElementById('frontInput').click(),
@@ -4134,6 +4407,7 @@
       'admin-login': (e) => { e.preventDefault(); handleLogin(); },
       'admin-reset-request': submitPasswordResetRequest,
       'create-admin': handleCreateAdmin,
+      'card-edit': (e) => submitCardEdit(e),
     };
     document.addEventListener('submit', (e) => {
       if (!e.target || typeof e.target.closest !== 'function') return;
