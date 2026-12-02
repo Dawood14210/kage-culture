@@ -2746,7 +2746,8 @@ const descs = { 'all':'Every drop, every fit.','new':'Fresh ink, just dropped.',
       const bits = [];
       const s = p.stock_qty;
       if (anySizeAvailable(p) && s != null && s !== '' && s > 0 && s <= 5) bits.push(`<span class="urgency-low">🔥 Only ${s} left in stock</span>`);
-      if (p.sold_count > 0) bits.push(`<span class="urgency-sold">${p.sold_count} sold</span>`);
+      // The "N sold" popularity bit is intentionally not rendered (owner
+      // request, 2026-12-02) — only the genuine low-stock warning shows here.
       el.innerHTML = bits.join(' ');
     }
 

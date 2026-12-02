@@ -3249,10 +3249,6 @@
     .low-stock-flag { position: absolute; left: 10px; bottom: 10px; background: #4A4433; color: #EFE9DA; font-size: 0.65rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; padding: 0.28rem 0.5rem; border-radius: 6px; z-index: 2; }
     .detail-urgency { display: flex; align-items: center; gap: 0.7rem; flex-wrap: wrap; margin: 0.5rem 0; }
     .urgency-low { color: #4A4433; font-size: 0.82rem; font-weight: 700; }
-    .urgency-sold { color: var(--text-gray); font-size: 0.78rem; }
-    /* Separator dot only when another urgency item precedes it — otherwise
-       "1 sold" renders as "· 1 sold". */
-    .urgency-sold:not(:first-child)::before { content: '· '; }
 
     .related-grid { margin-top: var(--spacing-sm); }
 

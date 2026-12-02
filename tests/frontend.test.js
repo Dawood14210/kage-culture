@@ -895,8 +895,8 @@ async function ready(win) {
     assert.match(sharedFooter.querySelector('.social-snapchat svg path').getAttribute('d'), /^M12\.206\.793c\.99 0 4\.347/, 'Snapchat uses its recognizable ghost silhouette');
     console.log('✅ Shared footer, contact cards/links and Track Order responsive contracts pass at 360/414/768/1440px');
 
-    // Static CSS contracts: urgency separator, back link, gutters, footer.
-    assert.match(storeHtml, /\.urgency-sold:not\(:first-child\)::before \{ content: '· '; \}/, 'sold-count dot only after another urgency item');
+    // Static CSS contracts: sold-count removal, back link, gutters, footer.
+    assert.doesNotMatch(storeHtml, /urgency-sold/, 'product page no longer renders the "N sold" urgency bit');
     assert.match(storeHtml, /\.detail-info \.back-link \{[\s\S]*?font-size: 14px;[\s\S]*?min-height: 44px;/, 'back link is 14px with a 44px tap height');
     assert.match(storeHtml, /@media \(max-width: 1024px\) \{\s*\.container \{ padding-left: 24px; padding-right: 24px; \}/, '24px gutters at 769–1024px');
     assert.match(storeHtml, /@media \(max-width: 768px\) \{\s*\.container \{ padding-left: 16px; padding-right: 16px; \}/, '16px gutters at ≤768px');

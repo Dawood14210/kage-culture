@@ -2304,3 +2304,19 @@ path and prints where the backup files went.
   no horizontal scroll either; a live admin session ran prepare → download →
   delete-cancelled end to end with stock unchanged and the count back to zero.
 
+---
+
+## 2026-12-02 — "N sold" urgency bit hidden on the product page
+
+Owner request: the product detail page no longer shows the sales-count bit
+("3 sold") beside the price. `renderUrgency()` in `public/storefront.js` now
+renders only the genuine low-stock warning ("🔥 Only N left in stock"). The
+now-dead `.urgency-sold` rules in `storefront.css` (including the `·`
+separator) were removed, and the static CSS contract in
+`tests/frontend.test.js` was flipped into a regression guard that fails if
+`urgency-sold` ever comes back. `sold_count`/`order_count` still ship in the
+API payloads — the admin best-seller units and the best-seller sort use them
+— so only the storefront display changed; the `utils/productShape.js`
+contract comment was updated to match. Full `npm test` green: 186/186 E2E,
+89 frontend scenarios, plus the rate-limit, storefront-regression,
+upgrade-migration, mail-config and product-options suites.

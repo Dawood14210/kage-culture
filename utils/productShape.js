@@ -18,7 +18,7 @@
 //   front_image, back_image, extra_images  → gallery
 //   in_stock, stock_qty, size_stock        → stock badges + add-to-cart guards
 //   created_at                             → newest-first ordering
-//   sold_count, order_count                → "N sold" urgency, best-seller order
+//   sold_count, order_count                → best-seller order, admin units
 //   avg_rating, review_count               → star row
 // tests/e2e.test.js pins the same contract, and asserts the internal
 // columns are absent from public payloads.
