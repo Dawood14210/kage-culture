@@ -616,6 +616,14 @@
             <input type="text" id="rvName" placeholder="Your name (optional)" autocomplete="name" maxlength="60" />
             <label class="sr-only" for="rvComment">Your review</label>
             <textarea id="rvComment" placeholder="What did you think? Fit, quality, feel…" rows="3" maxlength="1000"></textarea>
+            <div class="review-photos-field">
+              <label class="review-photos-label" for="rvImages">
+                <span class="review-photos-btn">Add photos (optional)</span>
+                <span class="review-photos-hint">Up to 3 images</span>
+              </label>
+              <input type="file" id="rvImages" name="images" accept="image/jpeg,image/png,image/gif,image/webp" multiple class="sr-only" />
+              <div class="review-photo-previews is-hidden" id="rvImagePreviews" aria-live="polite"></div>
+            </div>
             <div class="review-verify">
               <label class="sr-only" for="rvOrder">Order number</label>
               <input type="text" id="rvOrder" placeholder="Order number" autocomplete="off" />

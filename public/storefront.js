@@ -2193,6 +2193,7 @@ const descs = { 'all':'Every drop, every fit.','new':'Fresh ink, just dropped.',
       if (currentProduct && currentProduct.id !== p.id) {
         // A draft rating/order belongs to the previous product, not this one.
         document.querySelector('.review-form').reset();
+        resetReviewImages();
         window.resetStarInput();
       }
       // A stale "Thanks for your review" from an earlier visit must not show
@@ -2480,21 +2481,25 @@ const descs = { 'all':'Every drop, every fit.','new':'Fresh ink, just dropped.',
     let lastGallerySwipe = 0; // set after a real swipe so the zoom click is skipped
 
     // Tap/click the main image to open a full-screen zoom of the current angle.
-    function openImageZoom() {
-      if (!currentProduct) return;
-      const imgs = detailActiveImages.length ? detailActiveImages : currentProduct.images;
-      const src = imgs[detailAngle];
+    function openImageZoomForSrc(src, altText) {
       if (!src) return;
       const overlay = document.getElementById('imageZoomOverlay');
       const img = document.getElementById('zoomImage');
       if (!overlay || !img) return;
       img.src = src;
-      img.alt = currentProduct.name + ' — enlarged view';
+      img.alt = altText || 'Enlarged image';
       overlay._previousFocus = document.activeElement;
       overlay.hidden = false;
       document.body.style.overflow = 'hidden';
       const closeBtn = overlay.querySelector('.zoom-close');
       if (closeBtn && closeBtn.focus) closeBtn.focus({ preventScroll: true });
+    }
+    function openImageZoom() {
+      if (!currentProduct) return;
+      const imgs = detailActiveImages.length ? detailActiveImages : currentProduct.images;
+      const src = imgs[detailAngle];
+      if (!src) return;
+      openImageZoomForSrc(src, currentProduct.name + ' — enlarged view');
     }
     function closeImageZoom() {
       const overlay = document.getElementById('imageZoomOverlay');
@@ -2654,6 +2659,8 @@ const descs = { 'all':'Every drop, every fit.','new':'Fresh ink, just dropped.',
         // A pending review only ever reaches the person who wrote it — flag it
         // so they know it is not public yet.
         const pending = rv.status === 'pending';
+        const imgs = Array.isArray(rv.images) ? rv.images.filter(Boolean) : [];
+        const imgsHtml = imgs.length ? `<div class="review-images">${imgs.map((url, idx) => `<button type="button" class="review-img-btn" data-action="zoom-review-image" data-src="${esc(url)}" aria-label="View review photo ${idx + 1}"><img src="${esc(url)}" alt="Customer review photo ${idx + 1}" loading="lazy" /></button>`).join('')}</div>` : '';
         return `
         <div class="review-item${pending ? ' pending-own' : ''}">
           <div class="review-head">
@@ -2663,9 +2670,120 @@ const descs = { 'all':'Every drop, every fit.','new':'Fresh ink, just dropped.',
             <span class="review-date">${esc(String(rv.created_at || '').slice(0, 10))}</span>
           </div>
           ${rv.comment ? `<p class="review-comment">${esc(rv.comment)}</p>` : ''}
+          ${imgsHtml}
         </div>`;
       }).join('');
     }
+
+    const MAX_REVIEW_IMAGES = 3;
+    const ALLOWED_REVIEW_IMAGE_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/gif', 'image/webp']);
+    let selectedReviewImages = [];
+    let reviewPreviewUrls = [];
+
+    function clearReviewPreviewUrls() {
+      for (const u of reviewPreviewUrls) {
+        try { URL.revokeObjectURL(u); } catch (e) { /* ignore */ }
+      }
+      reviewPreviewUrls = [];
+    }
+
+    function renderReviewImagePreviews() {
+      const wrap = document.getElementById('rvImagePreviews');
+      if (!wrap) return;
+      clearReviewPreviewUrls();
+      if (!selectedReviewImages.length) {
+        wrap.innerHTML = '';
+        wrap.classList.add('is-hidden');
+        return;
+      }
+      wrap.classList.remove('is-hidden');
+      wrap.innerHTML = selectedReviewImages.map((file, idx) => {
+        const url = (typeof URL !== 'undefined' && URL.createObjectURL) ? URL.createObjectURL(file) : '';
+        if (url) reviewPreviewUrls.push(url);
+        return `<div class="review-photo-thumb">
+          ${url ? `<img src="${esc(url)}" alt="Selected photo ${idx + 1}" />` : `<span class="review-photo-name">${esc(file.name || ('Photo ' + (idx + 1)))}</span>`}
+          <button type="button" class="review-photo-remove" data-action="remove-review-photo" data-index="${idx}" aria-label="Remove photo ${idx + 1}">&times;</button>
+        </div>`;
+      }).join('');
+    }
+
+    function resetReviewImages() {
+      selectedReviewImages = [];
+      const input = document.getElementById('rvImages');
+      if (input) input.value = '';
+      renderReviewImagePreviews();
+    }
+
+    function removeReviewPhoto(index) {
+      if (index < 0 || index >= selectedReviewImages.length) return;
+      selectedReviewImages.splice(index, 1);
+      renderReviewImagePreviews();
+    }
+
+    // Silently prepares an attached photo before upload (never surfaced to the user).
+    async function prepareReviewImageForUpload(file) {
+      if (!file || typeof document === 'undefined' || typeof Image === 'undefined') return file;
+      if (file.type === 'image/gif') return file;
+      try {
+        const objectUrl = URL.createObjectURL(file);
+        const img = await new Promise((resolve, reject) => {
+          const el = new Image();
+          el.onload = () => resolve(el);
+          el.onerror = () => reject(new Error('decode failed'));
+          el.src = objectUrl;
+        });
+        URL.revokeObjectURL(objectUrl);
+        const maxDim = 1200;
+        let w = img.naturalWidth || img.width;
+        let h = img.naturalHeight || img.height;
+        if (!w || !h) return file;
+        if (w > maxDim || h > maxDim) {
+          const scale = maxDim / Math.max(w, h);
+          w = Math.max(1, Math.round(w * scale));
+          h = Math.max(1, Math.round(h * scale));
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext && canvas.getContext('2d');
+        if (!ctx) return file;
+        ctx.drawImage(img, 0, 0, w, h);
+        const blob = await new Promise((resolve) => {
+          canvas.toBlob((b) => resolve(b), 'image/webp', 0.8);
+        });
+        if (!blob || !blob.size) return file;
+        if (blob.size >= file.size && w === (img.naturalWidth || img.width)) return file;
+        const baseName = String(file.name || 'photo').replace(/\.[^.]+$/, '');
+        return new File([blob], baseName + '.webp', { type: blob.type || 'image/webp' });
+      } catch (e) {
+        return file;
+      }
+    }
+
+    (function bindReviewImageInput() {
+      const input = document.getElementById('rvImages');
+      if (!input) return;
+      input.addEventListener('change', () => {
+        const errEl = document.getElementById('rvError');
+        const files = Array.from(input.files || []);
+        input.value = '';
+        if (!files.length) return;
+        const valid = files.filter(f => ALLOWED_REVIEW_IMAGE_TYPES.has(String(f.type || '').toLowerCase()));
+        if (valid.length < files.length && errEl) {
+          errEl.style.color = 'var(--accent)';
+          errEl.textContent = 'Only JPEG, PNG, GIF, or WebP images are allowed.';
+          errEl.style.display = 'block';
+        }
+        const remaining = MAX_REVIEW_IMAGES - selectedReviewImages.length;
+        if (valid.length > remaining && errEl) {
+          errEl.style.color = 'var(--accent)';
+          errEl.textContent = `You can attach up to ${MAX_REVIEW_IMAGES} photos.`;
+          errEl.style.display = 'block';
+        }
+        selectedReviewImages = selectedReviewImages.concat(valid.slice(0, Math.max(0, remaining)));
+        renderReviewImagePreviews();
+      });
+    })();
 
     async function submitReview(e) {
       e.preventDefault();
@@ -2694,11 +2812,29 @@ const descs = { 'all':'Every drop, every fit.','new':'Fresh ink, just dropped.',
       const btn = e.target.querySelector('button[type=submit]');
       setButtonLoading(btn, true, 'Submitting…');
       try {
-        const res = await fetch('/api/reviews', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ product_id: currentProduct.id, order_number: order, phone, rating, comment, name, viewer_token: getReviewViewerToken() })
-        });
+        let fetchOpts;
+        if (selectedReviewImages.length > 0) {
+          const fd = new FormData();
+          fd.append('product_id', String(currentProduct.id));
+          fd.append('order_number', order);
+          fd.append('phone', phone);
+          fd.append('rating', String(rating));
+          fd.append('comment', comment);
+          fd.append('name', name);
+          fd.append('viewer_token', getReviewViewerToken());
+          for (const file of selectedReviewImages) {
+            const prepared = await prepareReviewImageForUpload(file);
+            fd.append('images', prepared, prepared.name || 'photo.webp');
+          }
+          fetchOpts = { method: 'POST', body: fd };
+        } else {
+          fetchOpts = {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ product_id: currentProduct.id, order_number: order, phone, rating, comment, name, viewer_token: getReviewViewerToken() })
+          };
+        }
+        const res = await fetch('/api/reviews', fetchOpts);
         const data = await res.json().catch(() => ({}));
         if (res.ok) {
           // Adopt the server's token if it minted one (e.g. first review
@@ -2706,6 +2842,7 @@ const descs = { 'all':'Every drop, every fit.','new':'Fresh ink, just dropped.',
           // match the reviews this device submitted.
           if (data.viewer_token) { try { localStorage.setItem('kageReviewViewerToken', data.viewer_token); } catch (e2) { /* private mode */ } }
           e.target.reset();
+          resetReviewImages();
           window.resetStarInput();
           errEl.style.color = '#1a7f37';
           errEl.textContent = data.message || 'Thanks for your review!';
@@ -4205,6 +4342,8 @@ const descs = { 'all':'Every drop, every fit.','new':'Fresh ink, just dropped.',
       'filter-section': (el) => toggleFilterSection(el),
       'tab': (el) => switchTab(el),
       'zoom-close': () => closeImageZoom(),
+      'zoom-review-image': (el) => openImageZoomForSrc(el.dataset.src, 'Customer review photo'),
+      'remove-review-photo': (el) => removeReviewPhoto(Number(el.dataset.index)),
       // JS-rendered templates (batch C).
       'open-product': (el) => openProductDetail(Number(el.dataset.pid)),
       'quick-add': (el) => quickAdd(Number(el.dataset.pid)),
