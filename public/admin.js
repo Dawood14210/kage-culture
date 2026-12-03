@@ -3098,7 +3098,14 @@
       if (!rows.length) { list.innerHTML = '<div class="empty-state">No ' + reviewFilter + ' reviews.</div>'; return; }
       list.innerHTML = rows.map(r => {
         const metaOrder = r.order_number ? ' · ' + esc(r.order_number) : ' · Open review';
-        return '<div class="review-row"><div class="review-top"><span class="review-prod">' + esc(productName(r.product_id)) + '</span><span class="review-stars">' + starRating(r.rating) + '</span><span class="review-meta">' + esc(r.customer_name || 'Customer') + metaOrder + '</span></div>' + (r.comment ? '<p class="review-comment">' + esc(r.comment) + '</p>' : '<p class="review-comment dim">(no comment)</p>') + '<div class="review-actions">' + (r.status !== 'approved' ? '<button class="approve-btn" data-action="review-status" data-id="' + r.id + '" data-status="approved">' + icon('check') + ' Approve</button>' : '') + (r.status !== 'rejected' ? '<button class="reject-btn" data-action="review-status" data-id="' + r.id + '" data-status="rejected">' + icon('x') + ' Reject</button>' : '') + '<button class="delete-btn" data-action="delete-review" data-id="' + r.id + '">Delete</button></div></div>';
+        let imgs = Array.isArray(r.images) ? r.images : [];
+        if (!imgs.length && r.images_json) {
+          try { const parsed = JSON.parse(r.images_json); if (Array.isArray(parsed)) imgs = parsed; } catch (e) { imgs = []; }
+        }
+        const imgsHtml = imgs.length
+          ? '<div class="admin-review-images">' + imgs.map((url, idx) => '<a href="' + esc(url) + '" target="_blank" rel="noopener" class="admin-review-img-link" aria-label="View review photo ' + (idx + 1) + '"><img src="' + esc(url) + '" alt="Review photo ' + (idx + 1) + '" loading="lazy" /></a>').join('') + '</div>'
+          : '';
+        return '<div class="review-row"><div class="review-top"><span class="review-prod">' + esc(productName(r.product_id)) + '</span><span class="review-stars">' + starRating(r.rating) + '</span><span class="review-meta">' + esc(r.customer_name || 'Customer') + metaOrder + '</span></div>' + (r.comment ? '<p class="review-comment">' + esc(r.comment) + '</p>' : '<p class="review-comment dim">(no comment)</p>') + imgsHtml + '<div class="review-actions">' + (r.status !== 'approved' ? '<button class="approve-btn" data-action="review-status" data-id="' + r.id + '" data-status="approved">' + icon('check') + ' Approve</button>' : '') + (r.status !== 'rejected' ? '<button class="reject-btn" data-action="review-status" data-id="' + r.id + '" data-status="rejected">' + icon('x') + ' Reject</button>' : '') + '<button class="delete-btn" data-action="delete-review" data-id="' + r.id + '">Delete</button></div></div>';
       }).join('');
     }
     async function setReviewStatus(id, status) {

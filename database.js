@@ -600,6 +600,7 @@ async function createSchema(exec) {
       comment TEXT NOT NULL DEFAULT '',
       status TEXT NOT NULL DEFAULT 'pending',
       viewer_token TEXT NOT NULL DEFAULT '',
+      images_json TEXT NOT NULL DEFAULT '[]',
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     )
   `);
@@ -736,8 +737,10 @@ const ADDITIVE_COLUMN_MIGRATIONS = [
   ['orders', 'review_invite_sent_at', 'DATETIME DEFAULT NULL'],
   // customers: order history is gated on a verified email.
   ['customers', 'email_verified', 'INTEGER DEFAULT 0'],
-  // reviews: per-device visibility of a reviewer's own pending review.
+  // reviews: per-device visibility of a reviewer's own pending review, and
+  // optional customer-attached review photos.
   ['reviews', 'viewer_token', "TEXT NOT NULL DEFAULT ''"],
+  ['reviews', 'images_json', "TEXT NOT NULL DEFAULT '[]'"],
   // newsletter_subscribers: one-click unsubscribe (token backfilled by a
   // one-time bootstrap step in server.js, not here).
   ['newsletter_subscribers', 'unsubscribed', 'INTEGER NOT NULL DEFAULT 0'],
