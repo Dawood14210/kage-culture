@@ -586,19 +586,176 @@ function sanitizeOrderNumberInput(value) {
     }
     window.syncCollectionVisibility = syncCollectionVisibility;
 
-    // Home page category cards: an admin can replace any of the four photos.
-    // The markup ships the bundled file, so a failed request or a card with no
-    // override simply keeps what is already on screen.
+    // Home page category cards: the admin can add, remove, rename, relink and
+    // re-photograph every card from the panel. The markup ships the four
+    // bundled defaults; while the API payload agrees with them (same cards,
+    // same copy, same links) the static tiles are left exactly as shipped —
+    // including the <picture> crops — and only photo overrides are applied.
+    // The first structural change rebuilds the strip from the payload. A
+    // failed, empty or malformed response keeps what is already on screen.
     // The shipped <picture> markup is the default and is captured once, before
     // any override can replace it, so "reset to default" can put it back
     // exactly — including the WebP sources a custom photo has no crops for.
     const categoryThumbDefaults = {};
+    // Per built-in tile: the stock-awareness attribute and DOM id it shipped
+    // with, so a rebuilt tile is indistinguishable from the static one.
+    const staticTileMeta = {};
+    let stripDefaultsCaptured = false;
+    let liveStripSignature = null;
     // The circle is 150px wide at >=1024px, 104px at 600-1023px and
     // 88-104px below that (see .cat-thumb in storefront.css). One `sizes`
     // value describes all three without a media-query-per-tile.
     const CATEGORY_TILE_SIZES = '(min-width: 1024px) 150px, 104px';
+    // The exact "Explore" arrow the shipped tiles carry.
+    const CAT_EXPLORE_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M12 5l7 7-7 7"/></svg>';
+
+    // What makes two payloads "the same strip": card order, ids, name,
+    // description and link. Photos are NOT part of it — a photo swap must not
+    // rebuild the DOM; the photo-only pass below handles those in place.
+    function catStripSignature(cards) {
+      return JSON.stringify((cards || []).map(card => [
+        String(card && card.id != null ? card.id : '').trim(),
+        String(card && card.label != null ? card.label : '').trim(),
+        String(card && card.desc != null ? card.desc : '').trim(),
+        String(card && card.href != null ? card.href : '').trim()
+      ]));
+    }
+
+    // The payload is the full strip state. Anything not plausibly server-shaped
+    // (a missing name or link, a non-array, an empty list) is ignored rather
+    // than rendered: a bad response must never be able to wipe or garble the
+    // category band.
+    function isSoundCardPayload(cards) {
+      return Array.isArray(cards) && cards.length > 0 && cards.every(card =>
+        card && typeof card === 'object'
+        && typeof card.id === 'string' && card.id.trim() !== ''
+        && typeof card.label === 'string' && card.label.trim() !== ''
+        && typeof card.href === 'string' && /^(\/[^\/]|https:\/\/)/i.test(card.href.trim())
+      );
+    }
+
+    function captureStripDefaults() {
+      if (stripDefaultsCaptured) return;
+      stripDefaultsCaptured = true;
+      const strip = document.getElementById('categoryStrip');
+      if (!strip) return;
+      const shape = [];
+      strip.querySelectorAll('.cat-tile').forEach(tile => {
+        const cardId = tile.dataset.cat;
+        if (!cardId) return;
+        const thumb = tile.querySelector('.cat-thumb');
+        if (thumb && !(cardId in categoryThumbDefaults)) categoryThumbDefaults[cardId] = thumb.innerHTML;
+        if (!(cardId in staticTileMeta)) {
+          staticTileMeta[cardId] = {
+            stockCategory: tile.hasAttribute('data-stock-category') ? cardId : null,
+            elId: tile.id || null
+          };
+        }
+        const nameEl = tile.querySelector('.cat-name');
+        const descEl = tile.querySelector('.cat-desc');
+        shape.push([cardId,
+          nameEl ? nameEl.textContent.trim() : '',
+          descEl ? descEl.textContent.trim() : '',
+          (tile.getAttribute('href') || '').trim()]);
+      });
+      liveStripSignature = JSON.stringify(shape);
+    }
+
+    // The uploaded/custom photo <img>, shared by the rebuild and the
+    // photo-only path.
+    function makeCatPhotoImg(card, fallbackAlt) {
+      const img = document.createElement('img');
+      img.src = card.image;
+      img.alt = card.alt || fallbackAlt || '';
+      // Pixel attributes only carry the aspect ratio (CSS forces the circle
+      // size); take the real size when the server reports it.
+      img.width = Number(card.width) > 0 ? Number(card.width) : 600;
+      img.height = Number(card.height) > 0 ? Number(card.height) : 600;
+      img.setAttribute('data-cat-photo', '');
+      // Uploaded photos are stored at <=600 px with a 300 px variant, so the
+      // browser can pick one. `sizes` matches the CSS circle: 150 px from
+      // 1024 px up, 104 px below that (88–104 px on phones).
+      if (card.srcset) img.setAttribute('srcset', card.srcset);
+      img.setAttribute('sizes', CATEGORY_TILE_SIZES);
+      img.setAttribute('loading', 'lazy');
+      img.setAttribute('decoding', 'async');
+      return img;
+    }
+
+    // One dynamically built tile — same classes, structure and attributes the
+    // shipped markup uses, so the CSS and every layout contract apply
+    // unchanged. All admin copy goes through textContent / DOM properties; the
+    // only innerHTML is the static Explore arrow.
+    function buildCatTile(card) {
+      const cardId = String(card.id);
+      const a = document.createElement('a');
+      a.className = 'cat-tile';
+      a.href = String(card.href || '#').trim();
+      a.dataset.cat = cardId;
+      const meta = staticTileMeta[cardId] || null;
+      if (meta && meta.stockCategory) a.dataset.stockCategory = meta.stockCategory;
+      if (meta && meta.elId) a.id = meta.elId;
+      // Known SPA routes keep client-side navigation; anything else (a custom
+      // internal path or an https link) is a normal link the server handles.
+      const collectionMatch = /^\/collection\/([a-z0-9-]+)$/.exec(a.getAttribute('href'));
+      if (collectionMatch && COLLECTION_FILTERS.includes(collectionMatch[1])) {
+        a.dataset.route = 'collection';
+        a.dataset.filter = collectionMatch[1];
+      } else if (a.getAttribute('href') === '/custom-stickers') {
+        a.dataset.route = 'custom-stickers';
+      }
+      const thumb = document.createElement('span');
+      thumb.className = 'cat-thumb';
+      if (card.isCustom || !categoryThumbDefaults[cardId]) {
+        thumb.appendChild(makeCatPhotoImg(card, card.alt || card.label || ''));
+      } else {
+        thumb.innerHTML = categoryThumbDefaults[cardId];
+        const img = thumb.querySelector('img');
+        if (img && card.alt) img.alt = card.alt;
+      }
+      const info = document.createElement('span');
+      info.className = 'cat-info';
+      const name = document.createElement('span');
+      name.className = 'cat-name';
+      name.textContent = card.label || '';
+      const desc = document.createElement('span');
+      desc.className = 'cat-desc';
+      desc.textContent = card.desc || '';
+      const shop = document.createElement('span');
+      shop.className = 'cat-shop';
+      shop.innerHTML = 'Explore <i>' + CAT_EXPLORE_SVG + '</i>';
+      info.appendChild(name);
+      info.appendChild(desc);
+      info.appendChild(shop);
+      a.appendChild(thumb);
+      a.appendChild(info);
+      return a;
+    }
+
+    function rebuildCategoryStrip(cards) {
+      const strip = document.getElementById('categoryStrip');
+      if (!strip) return;
+      const frag = document.createDocumentFragment();
+      for (const card of cards) {
+        if (card && card.id) frag.appendChild(buildCatTile(card));
+      }
+      strip.innerHTML = '';
+      strip.appendChild(frag);
+      liveStripSignature = catStripSignature(cards);
+    }
+
     function applyCategoryCardPhotos(cards) {
-      if (!Array.isArray(cards)) return;
+      if (!isSoundCardPayload(cards)) return; // empty/failed/malformed: keep the screen as-is
+      captureStripDefaults();
+      if (catStripSignature(cards) !== liveStripSignature) {
+        // The strip itself changed (a card was added or removed, or a name,
+        // description or link was edited) — rebuild the tiles from the payload.
+        rebuildCategoryStrip(cards);
+        return;
+      }
+      // Same strip as what is on screen: photo-only pass over the existing
+      // tiles (the original behaviour, extended so a custom card back on its
+      // placeholder also swaps its photo).
       const byId = {};
       for (const card of cards) byId[card.id] = card;
       document.querySelectorAll('#categoryStrip .cat-tile').forEach(tile => {
@@ -606,32 +763,28 @@ function sanitizeOrderNumberInput(value) {
         const card = byId[cardId];
         const thumb = tile.querySelector('.cat-thumb');
         if (!card || !thumb) return;
-        if (!(cardId in categoryThumbDefaults)) categoryThumbDefaults[cardId] = thumb.innerHTML;
 
         if (!card.isCustom) {
-          if (!thumb.querySelector('picture')) thumb.innerHTML = categoryThumbDefaults[cardId];
+          const shipped = categoryThumbDefaults[cardId];
+          if (shipped) {
+            if (!thumb.querySelector('picture')) thumb.innerHTML = shipped;
+            const img = thumb.querySelector('img');
+            if (img && card.alt) img.alt = card.alt;
+          } else {
+            // A custom card back on its placeholder: replace the custom photo.
+            const existing = thumb.querySelector('img');
+            if (!existing || existing.getAttribute('src') !== card.image) {
+              thumb.innerHTML = '';
+              thumb.appendChild(makeCatPhotoImg(card, card.alt || card.label || ''));
+            }
+          }
           return;
         }
         // A custom photo replaces the whole element: leaving the <picture> in
         // place would keep the bundled WebP crops on screen instead.
         const source = thumb.querySelector('[data-cat-photo]');
-        const img = document.createElement('img');
-        img.src = card.image;
-        img.alt = card.alt || (source ? source.alt : '');
-        // Pixel attributes only carry the aspect ratio (CSS forces the circle
-        // size); take the real size when the server reports it.
-        img.width = Number(card.width) > 0 ? Number(card.width) : 600;
-        img.height = Number(card.height) > 0 ? Number(card.height) : 600;
-        img.setAttribute('data-cat-photo', '');
-        // Uploaded photos are stored at <=600 px with a 300 px variant, so the
-        // browser can pick one. `sizes` matches the CSS circle: 150 px from
-        // 1024 px up, 104 px below that (88–104 px on phones).
-        if (card.srcset) img.setAttribute('srcset', card.srcset);
-        img.setAttribute('sizes', CATEGORY_TILE_SIZES);
-        img.setAttribute('loading', 'lazy');
-        img.setAttribute('decoding', 'async');
         thumb.innerHTML = '';
-        thumb.appendChild(img);
+        thumb.appendChild(makeCatPhotoImg(card, source ? source.alt : ''));
       });
     }
     window.applyCategoryCardPhotos = applyCategoryCardPhotos;
@@ -2746,7 +2899,8 @@ const descs = { 'all':'Every drop, every fit.','new':'Fresh ink, just dropped.',
       const bits = [];
       const s = p.stock_qty;
       if (anySizeAvailable(p) && s != null && s !== '' && s > 0 && s <= 5) bits.push(`<span class="urgency-low">🔥 Only ${s} left in stock</span>`);
-      if (p.sold_count > 0) bits.push(`<span class="urgency-sold">${p.sold_count} sold</span>`);
+      // The "N sold" popularity bit is intentionally not rendered (owner
+      // request, 2026-12-02) — only the genuine low-stock warning shows here.
       el.innerHTML = bits.join(' ');
     }
 

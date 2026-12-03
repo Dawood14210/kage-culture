@@ -57,6 +57,34 @@
     </div>
   </div>
 
+  <!-- Add / edit a home page card. No browser prompt(): focus moves here,
+       Esc closes it, and focus returns to the button that opened it. -->
+  <div class="admin-modal" id="cardEditModal" hidden>
+    <div class="admin-modal-card card-edit-card" role="dialog" aria-modal="true" aria-labelledby="cardEditTitle">
+      <h3 id="cardEditTitle">Add card</h3>
+      <form id="cardEditForm" data-form="card-edit" novalidate>
+        <label class="card-edit-label" for="cardEditLabel">Name</label>
+        <input type="text" id="cardEditLabel" class="card-edit-input" maxlength="40" placeholder="e.g. Hoodies" autocomplete="off" />
+        <label class="card-edit-label" for="cardEditDesc">Description</label>
+        <input type="text" id="cardEditDesc" class="card-edit-input" maxlength="90" placeholder="One short line under the name" autocomplete="off" />
+        <label class="card-edit-label" for="cardEditHref">Link</label>
+        <input type="text" id="cardEditHref" class="card-edit-input" maxlength="500" placeholder="/collection/all" autocomplete="off" />
+        <p class="card-edit-hint">Internal paths like /collection/anime, /custom-stickers or /tracking — or a full https:// link.</p>
+        <div id="cardEditPhotoRow" hidden>
+          <label class="card-edit-label" for="cardEditPhoto">Photo (optional)</label>
+          <input type="file" id="cardEditPhoto" class="card-edit-file" accept="image/jpeg,image/png,image/gif,image/webp" />
+        </div>
+        <div class="pw-modal-error" id="cardEditError" role="alert"></div>
+        <div class="admin-modal-actions">
+          <button type="button" class="btn-secondary" data-action="close-card-modal">Cancel</button>
+          <button type="submit" class="btn-primary" id="cardEditSave">Add card</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+
+
   <!-- LOGIN PAGE -->
   <div class="login-page" id="loginPage">
     <div class="login-card">
@@ -278,13 +306,22 @@
         </div>
       </div>
 
-      <!-- Homepage Cards tab — the four photos in the home category strip -->
+      <!-- Homepage Cards tab — add / edit / remove the cards in the home category strip -->
       <div class="tab-content" id="tab-homepage">
-        <p class="section-hint">These are the four cards in the home page's category strip. Replace a photo and it goes live on the shop the next time the page is loaded. Leave a card alone to keep the photo that ships with the site.</p>
+        <p class="section-hint">The cards in the home page's category strip. Add a card, edit its name, description or link, replace its photo, or remove one — changes go live in the shop within about a minute. Built-in cards you remove can be restored below.</p>
+        <div class="card-toolbar">
+          <button type="button" class="btn-primary card-add-btn" data-action="add-card">+ Add card</button>
+          <span class="card-count" id="cardCount"></span>
+        </div>
         <div class="card-photo-error" id="cardPhotoError"></div>
         <div class="card-photo-toast" id="cardPhotoToast"></div>
         <div class="card-photo-grid" id="cardPhotoGrid">
-          <div class="empty-state">Loading photos...</div>
+          <div class="empty-state">Loading cards...</div>
+        </div>
+        <div class="removed-cards" id="removedCardsSection" hidden>
+          <h4 class="removed-cards-title">Removed cards</h4>
+          <p class="removed-cards-hint">These built-in cards are not on the home page. Restore one to bring it back with its text and photo.</p>
+          <div class="removed-cards-list" id="removedCardsList"></div>
         </div>
       </div>
 

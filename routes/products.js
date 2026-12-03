@@ -66,13 +66,14 @@ module.exports = function createProductRoutes(db) {
   const router = express.Router();
   const { PRODUCT_CATEGORY_VALUES } = config;
 
-  // Public: the four homepage category card photos. Reads are cheap (four
-  // primary-key lookups) and the response is cached like the catalog, so a
-  // photo swap appears within the same window as a product edit.
+  // Public: the homepage category cards (the admin can add, edit and remove
+  // them). Reads are cheap (one list lookup + per-card overrides) and the
+  // response is cached like the catalog, so a card change appears within the
+  // same window as a product edit.
   router.get('/api/category-cards', async (req, res) => {
     try {
-      // Public, tiny and rarely changed: a photo swap may take up to a minute
-      // to appear, which is fine for four pictures. The old 10s window plus
+      // Public, tiny and rarely changed: a card change may take up to a minute
+      // to appear, which is fine for a handful of tiles. The old 10s window plus
       // must-revalidate forced a full origin round trip on almost every page
       // view, at the far end of the request waterfall.
       res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=60, stale-while-revalidate=300');

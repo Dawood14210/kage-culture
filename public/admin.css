@@ -475,6 +475,36 @@
     }
     .card-photo-toast.show { display:block; }
 
+    /* Card management: toolbar, per-card text rows, remove button */
+    .card-toolbar { display:flex; align-items:center; gap:0.75rem; margin-bottom:1rem; flex-wrap:wrap; }
+    .card-add-btn { min-height:40px; padding:0.5rem 1rem; font:700 0.78rem 'Archivo',sans-serif; letter-spacing:0.04em; cursor:pointer; }
+    .card-count { color:var(--text-muted); font-size:0.75rem; }
+    .card-photo-desc { color:var(--text-secondary); font-size:0.75rem; line-height:1.5; min-height:2.25em; }
+    .card-photo-link { color:var(--text-dim); font-size:0.7rem; word-break:break-all; }
+    .card-photo-edit { background:transparent; color:var(--text-primary); border:1px solid var(--border-dark); }
+    .card-photo-edit:hover:not([disabled]) { border-color:var(--white); }
+    .card-photo-remove { background:transparent; color:var(--text-danger); border:1px solid var(--red); }
+    .card-photo-remove:hover:not([disabled]) { background:var(--red-subtle); }
+
+    /* Removed built-in cards: restore rows under the grid */
+    .removed-cards { margin-top:1.5rem; border-top:1px solid var(--border-dark); padding-top:1rem; }
+    .removed-cards-title { margin:0 0 0.3rem; font:600 0.9rem 'Archivo',sans-serif; color:var(--text-primary); }
+    .removed-cards-hint { margin:0 0 0.8rem; color:var(--text-muted); font-size:0.75rem; line-height:1.5; }
+    .removed-cards-list { display:flex; flex-direction:column; gap:0.5rem; }
+    .removed-card { display:flex; align-items:center; gap:0.7rem; background:var(--bg-card); border:1px solid var(--border-dark); padding:0.5rem 0.7rem; }
+    .removed-card img { width:44px; height:44px; border-radius:50%; object-fit:cover; flex:none; }
+    .removed-card-info { flex:1; min-width:0; }
+    .removed-card-name { display:block; font:600 0.85rem 'Archivo',sans-serif; color:var(--text-primary); }
+    .removed-card-restore { min-height:34px; padding:0.35rem 0.8rem; font:700 0.72rem 'Archivo',sans-serif; cursor:pointer; }
+
+    /* Add / edit card dialog fields (token colours, light-first like the rest of the panel) */
+    .card-edit-card { width:min(440px,100%); }
+    .card-edit-label { display:block; font-size:0.7rem; font-weight:700; letter-spacing:0.06em; text-transform:uppercase; color:var(--text-secondary); margin-bottom:0.3rem; }
+    .card-edit-input { width:100%; box-sizing:border-box; padding:0.6rem 0.7rem; border:1px solid var(--border-dark); border-radius:8px; background:var(--bg-elevated); color:var(--text-primary); font-size:0.9rem; margin-bottom:0.8rem; }
+    .card-edit-input:focus-visible { outline:2px solid var(--text-accent); outline-offset:2px; }
+    .card-edit-hint { margin:-0.4rem 0 0.8rem; color:var(--text-muted); font-size:0.72rem; line-height:1.5; }
+    .card-edit-file { display:block; width:100%; font-size:0.8rem; color:var(--text-secondary); margin-bottom:0.8rem; }
+
     /* ===== QUICK UPLOAD ===== */
     .quick-wrap { max-width:560px; }
     .quick-title {

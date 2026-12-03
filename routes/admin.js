@@ -205,11 +205,15 @@ module.exports = function createAdminRoutes(db) {
     }
   });
 
-  // --- Homepage category card photos ---
-  // The home strip's four photos are replaceable without a deploy. Each card's
-  // chosen photo lives in app_settings as `category_card.<id>.image`; with no
-  // override the storefront renders the bundled file, so "reset" is a delete.
-  const readCategoryCardState = () => categoryCards.loadCategoryCards(db);
+  // --- Homepage category cards ---
+  // The home strip's cards are fully admin-managed: the ordered list (which
+  // cards exist, their name / description / link) lives in app_settings as
+  // `category_cards.list.v1`, and each card's chosen photo lives beside it as
+  // `category_card.<id>.image`. With no photo override the storefront renders
+  // the bundled file (or the neutral placeholder for custom cards), so
+  // "reset" is a delete. GET returns { cards, removed }: the current cards and
+  // the built-ins that were taken off the strip (restorable).
+  const readCategoryCardState = () => categoryCards.loadCategoryCardsAdmin(db);
 
   router.get('/api/admin/category-cards', requireAuth, async (req, res) => {
     try {
@@ -221,13 +225,123 @@ module.exports = function createAdminRoutes(db) {
     }
   });
 
+  // Add a card. Text is validated server-side (name required, description and
+  // link capped/sanitised, link internal-path-or-https only) because the
+  // values end up as escaped markup in the storefront tile. The new card is
+  // appended; its photo is a second call to the image route below.
+  router.post('/api/admin/category-cards', requireCsrf, requireAuth, async (req, res) => {
+    try {
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const list = await categoryCards.readCardList(db);
+      if (list.length >= config.MAX_CATEGORY_CARDS) {
+        return res.status(400).json({ error: `The home page strip holds at most ${config.MAX_CATEGORY_CARDS} cards. Remove one before adding another.` });
+      }
+      const label = categoryCards.sanitizeCardText(body.label, config.MAX_CATEGORY_CARD_LABEL);
+      if (!label) return res.status(400).json({ error: 'Give the card a name (required).' });
+      const desc = categoryCards.sanitizeCardText(body.desc, config.MAX_CATEGORY_CARD_DESC);
+      const href = categoryCards.normalizeCardHref(body.href, config.CATEGORY_CARD_DEFAULT_HREF);
+      if (!href) return res.status(400).json({ error: 'The link must be an internal path like /collection/anime or a full https:// URL.' });
+      const entry = { id: categoryCards.newCustomCardId(), label, desc, href };
+      list.push(entry);
+      await categoryCards.saveCardList(db, list);
+      res.json({ ok: true, card: entry, ...(await readCategoryCardState()) });
+    } catch (err) {
+      console.error('category card create failed:', err && err.message ? err.message : err);
+      res.status(500).json({ error: 'Something went wrong. Please try again.' });
+    }
+  });
+
+  // Edit one card's text (name / description / link). Photo swaps keep using
+  // the dedicated image routes. The id must be a card currently on the list.
+  router.patch('/api/admin/category-cards/:id', requireCsrf, requireAuth, async (req, res) => {
+    try {
+      const cardId = String(req.params.id || '');
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const list = await categoryCards.readCardList(db);
+      const entry = list.find(item => item.id === cardId);
+      if (!entry) return res.status(404).json({ error: 'Unknown category card.' });
+      if (!('label' in body) && !('desc' in body) && !('href' in body)) {
+        return res.status(400).json({ error: 'Nothing to update — send label, desc or href.' });
+      }
+      if ('label' in body) {
+        const label = categoryCards.sanitizeCardText(body.label, config.MAX_CATEGORY_CARD_LABEL);
+        if (!label) return res.status(400).json({ error: 'Give the card a name (required).' });
+        entry.label = label;
+      }
+      if ('desc' in body) entry.desc = categoryCards.sanitizeCardText(body.desc, config.MAX_CATEGORY_CARD_DESC);
+      if ('href' in body) {
+        const href = categoryCards.normalizeCardHref(body.href, entry.href);
+        if (!href) return res.status(400).json({ error: 'The link must be an internal path like /collection/anime or a full https:// URL.' });
+        entry.href = href;
+      }
+      await categoryCards.saveCardList(db, list);
+      res.json({ ok: true, ...(await readCategoryCardState()) });
+    } catch (err) {
+      console.error('category card edit failed:', err && err.message ? err.message : err);
+      res.status(500).json({ error: 'Something went wrong. Please try again.' });
+    }
+  });
+
+  // Remove one card from the strip. Built-ins are reversible — the entry is
+  // dropped from the list but the defaults stay in code, so "Restore" (and the
+  // card's stored photo) come back. Custom cards are deleted for good: their
+  // uploaded photo files go with them. The strip always keeps at least one
+  // card so the home page never shows an empty category band.
+  router.delete('/api/admin/category-cards/:id', requireCsrf, requireAuth, async (req, res) => {
+    try {
+      const cardId = String(req.params.id || '');
+      const list = await categoryCards.readCardList(db);
+      const idx = list.findIndex(item => item.id === cardId);
+      if (idx === -1) return res.status(404).json({ error: 'Unknown category card.' });
+      if (list.length <= 1) return res.status(400).json({ error: 'Keep at least one card on the home page.' });
+      const [removed] = list.splice(idx, 1);
+      await categoryCards.saveCardList(db, list);
+      if (!categoryCards.isBuiltInCardId(removed.id)) {
+        // A custom card has no bundled fallback: clean up its override rows
+        // and delete the uploaded photo (main + variants) it pointed at.
+        const image = await db.getSetting(categoryCards.settingKeyFor(removed.id));
+        await db.deleteSetting(categoryCards.settingKeyFor(removed.id));
+        await db.deleteSetting(categoryCards.altKeyFor(removed.id));
+        await db.deleteSetting(categoryCards.metaKeyFor(removed.id));
+        if (image && categoryCards.isAcceptableImageUrl(image)) {
+          try { await removeImage(image); } catch (err) { console.error('removed card photo cleanup failed:', err && err.message ? err.message : err); }
+        }
+      }
+      res.json({ ok: true, ...(await readCategoryCardState()) });
+    } catch (err) {
+      console.error('category card remove failed:', err && err.message ? err.message : err);
+      res.status(500).json({ error: 'Something went wrong. Please try again.' });
+    }
+  });
+
+  // Bring a removed built-in card back. Its stored photo override (if any)
+  // was kept, so the card returns exactly as it was.
+  router.post('/api/admin/category-cards/:id/restore', requireCsrf, requireAuth, async (req, res) => {
+    try {
+      const cardId = String(req.params.id || '');
+      if (!categoryCards.isBuiltInCardId(cardId)) return res.status(404).json({ error: 'Unknown category card.' });
+      const list = await categoryCards.readCardList(db);
+      if (list.some(item => item.id === cardId)) return res.status(400).json({ error: 'That card is already on the home page.' });
+      if (list.length >= config.MAX_CATEGORY_CARDS) {
+        return res.status(400).json({ error: `The home page strip holds at most ${config.MAX_CATEGORY_CARDS} cards. Remove one before restoring another.` });
+      }
+      list.splice(categoryCards.restorePositionInList(list, cardId), 0, categoryCards.defaultEntryFor(cardId));
+      await categoryCards.saveCardList(db, list);
+      res.json({ ok: true, ...(await readCategoryCardState()) });
+    } catch (err) {
+      console.error('category card restore failed:', err && err.message ? err.message : err);
+      res.status(500).json({ error: 'Something went wrong. Please try again.' });
+    }
+  });
+
   // Upload replacement photo for one card. The previous photo is deleted only
   // after the new URL is safely stored, so a failed write never leaves the card
   // pointing at a deleted object.
   router.post('/api/admin/category-cards/:id/image', requireCsrf, requireAuth, upload.single('image'), async (req, res) => {
     try {
       const cardId = String(req.params.id || '');
-      if (!categoryCards.CATEGORY_CARD_IDS.includes(cardId)) return res.status(404).json({ error: 'Unknown category card.' });
+      const list = await categoryCards.readCardList(db);
+      if (!list.some(item => item.id === cardId)) return res.status(404).json({ error: 'Unknown category card.' });
       if (!req.file) return res.status(400).json({ error: 'Choose a photo to upload.' });
       // Category photos used to be stored exactly as uploaded, which is how a
       // 2.7 MB phone PNG ended up behind a 104 px circle. They now go through
@@ -257,7 +371,7 @@ module.exports = function createAdminRoutes(db) {
       if (previous && previous !== url && categoryCards.isAcceptableImageUrl(previous)) {
         try { await removeImage(previous); } catch (err) { console.error('old card photo cleanup failed:', err && err.message ? err.message : err); }
       }
-      res.json({ ok: true, cards: await readCategoryCardState() });
+      res.json({ ok: true, ...(await readCategoryCardState()) });
     } catch (err) {
       console.error('category card upload failed:', err && err.message ? err.message : err);
       if (err && err.publicMessage) return res.status(err.status || 500).json({ error: err.publicMessage, code: err.code });
@@ -269,14 +383,15 @@ module.exports = function createAdminRoutes(db) {
   router.delete('/api/admin/category-cards/:id/image', requireCsrf, requireAuth, async (req, res) => {
     try {
       const cardId = String(req.params.id || '');
-      if (!categoryCards.CATEGORY_CARD_IDS.includes(cardId)) return res.status(404).json({ error: 'Unknown category card.' });
+      const list = await categoryCards.readCardList(db);
+      if (!list.some(item => item.id === cardId)) return res.status(404).json({ error: 'Unknown category card.' });
       const previous = await db.getSetting(categoryCards.settingKeyFor(cardId));
       await db.deleteSetting(categoryCards.settingKeyFor(cardId));
       await db.deleteSetting(categoryCards.metaKeyFor(cardId));
       if (previous && categoryCards.isAcceptableImageUrl(previous)) {
         try { await removeImage(previous); } catch (err) { console.error('card photo cleanup failed:', err && err.message ? err.message : err); }
       }
-      res.json({ ok: true, cards: await readCategoryCardState() });
+      res.json({ ok: true, ...(await readCategoryCardState()) });
     } catch (err) {
       console.error('category card reset failed:', err && err.message ? err.message : err);
       res.status(500).json({ error: 'Something went wrong. Please try again.' });
